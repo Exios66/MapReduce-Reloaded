@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from mapreduce_reloaded.worker import disk
 from mapreduce_reloaded.worker.disk import PRUNE_SLACK, dir_size, free_bytes, prune, temp_work_dir
 
 
@@ -57,6 +58,12 @@ def test_prune_goes_on_after_an_error(tmp_path, monkeypatch, caplog):
     assert prune(str(tmp_path / "missing"), [], 0) == []  # made by the first task
 
 
+def test_prune_cannot_list(tmp_path, caplog):
+    (tmp_path / "file").touch()
+    assert prune(str(tmp_path / "file"), [], 0) == []
+    assert "listing map output" in caplog.text
+
+
 def test_dir_size(tmp_path):
     (tmp_path / "a" / "b").mkdir(parents=True)
     (tmp_path / "a" / "b" / "f").write_bytes(b"12345")
@@ -89,6 +96,36 @@ def test_temp_work_dir_reaps_dead_workers(tmp_path):
         assert len(names) == 2 and all(n.startswith("mr-worker-") for n in names)
         assert set(os.listdir(tmp_path)) == names | {"mr-worker-starting", "not-a-worker"}
     assert set(os.listdir(tmp_path)) == {"mr-worker-starting", "not-a-worker"}
+
+
+def test_temp_work_dir_gives_up(tmp_path, monkeypatch):
+    """A directory that a sweep locks first is given up for another, a few
+    times; one that cannot be marked is an error. Neither is left behind."""
+    monkeypatch.setattr(disk, "_lock", lambda dir: None)
+    with pytest.raises(OSError, match="every time"), temp_work_dir(str(tmp_path)):
+        pass
+    monkeypatch.undo()
+    monkeypatch.setattr(disk, "_MARKER", "no/such")
+    with pytest.raises(FileNotFoundError), temp_work_dir(str(tmp_path)):
+        pass
+    assert os.listdir(tmp_path) == []
+
+
+def test_reaping_goes_on_after_an_error(tmp_path, monkeypatch, caplog):
+    for name in ("mr-worker-a", "mr-worker-b"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / ".lock").touch()
+    real = disk._lock
+
+    def lock(dir):
+        if dir.endswith("-a"):
+            raise PermissionError("no")
+        return real(dir)
+
+    monkeypatch.setattr(disk, "_lock", lock)
+    with temp_work_dir(str(tmp_path)):
+        assert not (tmp_path / "mr-worker-b").exists()
+    assert "mr-worker-a: no" in caplog.text
 
 
 def test_temp_work_dir_concurrent_starts(tmp_path):

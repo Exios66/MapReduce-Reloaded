@@ -111,16 +111,17 @@ def temp_work_dir(parent: str | None = None) -> Iterator[str]:
 def _make(parent: str) -> tuple[str, int]:
     """Returns a new directory under parent and the descriptor that locks it."""
     for _ in range(_ATTEMPTS):
-        dir = tempfile.mkdtemp(prefix=_PREFIX, dir=parent)
+        dir, fd = tempfile.mkdtemp(prefix=_PREFIX, dir=parent), None
         with suppress(FileNotFoundError):  # a sweep already deleted it
             fd = _lock(dir)
-            if fd is not None:
-                try:
-                    open(os.path.join(dir, _MARKER), "x").close()
-                    return dir, fd
-                except BaseException:
-                    os.close(fd)
-                    raise
+        if fd is not None:
+            try:
+                open(os.path.join(dir, _MARKER), "x").close()
+                return dir, fd
+            except BaseException:
+                shutil.rmtree(dir, ignore_errors=True)
+                os.close(fd)
+                raise
         shutil.rmtree(dir, ignore_errors=True)  # a sweep took the lock first
     raise OSError("locking a new work directory: swept by another worker every time")
 

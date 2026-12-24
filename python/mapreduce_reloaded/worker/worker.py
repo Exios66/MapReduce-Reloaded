@@ -390,7 +390,7 @@ class _Session:
                 self._scope.wait(wait)
                 self._scope.check()
                 continue
-            self._scope.check()  # the coordinator forgot the attempt with the worker
+            self._scope.check()
             if report is not None:
                 self._report(report)
 
@@ -420,7 +420,8 @@ class _Session:
 
     def _run(self, kind: str, m, run) -> coordinator_pb2.ReportTaskRequest | None:
         """Runs one attempt, and returns the report on it, or None if the
-        coordinator said to stop it, and so has nothing to hear."""
+        coordinator has nothing to hear: it said to stop it, or the session
+        is over."""
         t = m.attempt.task
         name = f"{kind}-{t.index}.{m.attempt.attempt}"
         log = logging.LoggerAdapter(_log, attrs(worker=self._id, job=t.job_id, task=name))
@@ -441,6 +442,8 @@ class _Session:
         if stopped:
             log.info("attempt stopped by the coordinator")
             return None
+        if self._scope.cancelled:
+            return None  # the session ended under the attempt
         if err is not None:
             log.warning("task failed: %s", _describe(err))
             report.failure.CopyFrom(failure(err))

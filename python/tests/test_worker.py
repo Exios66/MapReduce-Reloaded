@@ -577,6 +577,38 @@ def test_report_for_an_unknown_job_is_dropped(scripted):
     assert len(got.reported) == 2 and got.registered == 1
 
 
+def test_registering_again_ends_on_cancel(tmp_path):
+    """A worker told to stop does not register again."""
+    scope = Scope()
+    scope.cancel()
+    Worker(None, str(tmp_path), types_pb2.WorkerInfo()).run(scope)
+
+
+@pytest.mark.parametrize("code, lost", [("UNAVAILABLE", True), ("INTERNAL", False)])
+def test_fetch_errors(code, lost):
+    """Only a fetch that says the output's worker is gone loses the output."""
+
+    class Err(grpc.RpcError):
+        def code(self):
+            return grpc.StatusCode[code]
+
+        def details(self):
+            return "why"
+
+    class Broken:
+        def read(self, n):
+            raise Err
+
+    src = types_pb2.PartitionLocation(map_index=4, worker_address="w:1")
+    with pytest.raises(worker_module.LostOutput if lost else Err) as e:
+        list(worker_module._checked(Broken(), src))
+    report = worker_module.failure(e.value)
+    assert report.HasField("lost_output") is lost
+    if lost:
+        assert report.message == "map 4 output at w:1: UNAVAILABLE: why"
+        assert report.lost_output == src
+
+
 @pytest.mark.parametrize(
     "change, fatal, msg",
     [
