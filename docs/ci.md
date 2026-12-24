@@ -24,7 +24,7 @@ run on CircleCI. [Status](#status) says what has been confirmed.
 | Check name | Make targets | Image, resource class |
 | --- | --- | --- |
 | `proto` | `make proto-check` (buf lint, buf breaking against a fresh `origin/main`, generated code is current) | `cimg/python:3.13`, medium |
-| `go` | `make sh-lint go-lint go-test py-e2e` (shellcheck, gofmt, vet, golangci-lint, race tests, paper mapping, coverage floors, and the Python coordinator with the Go commands), split across three nodes (see [Pipeline time](#pipeline-time)) | `cimg/python:3.13`, medium, `parallelism: 3` |
+| `go` | `make sh-lint go-lint go-test py-e2e` (shellcheck, gofmt, vet, golangci-lint, race tests, paper mapping, coverage floors, and the mixes of Go and Python in one cluster), split across three nodes (see [Pipeline time](#pipeline-time)) | `cimg/python:3.13`, medium, `parallelism: 3` |
 | `python-3.11` | `make py-lint py-test` (ruff, the Python tests and coverage floors) | `cimg/python:3.11`, small |
 | `python-3.13` | `make py-lint py-test` | `cimg/python:3.13`, small |
 | `lint` | `make md-lint docs-test` (the Markdown link and style checks, and the documentation tests in `docs/tests`, which compare the guides with the configuration they describe) | `cimg/python:3.11`, small |
@@ -143,8 +143,8 @@ How each job meets its requirements:
   shellcheck fails the job.
 - **Python in the Go job.** The Go golden tests run the Python reference
   implementation, so the `go` job installs `python[dev]` too. With both
-  installed, it also runs `make py-e2e`: the Python coordinator with the Go
-  worker and `mr` commands. The Python jobs have no Go and skip those
+  installed, it also runs `make py-e2e`: clusters that mix the Go and Python
+  coordinators and workers ([interoperability](interop.md)). The Python jobs have no Go and skip those
   tests; `py-e2e` sets `MR_REQUIRE_GO`, which turns the skip into a failure.
 - **Breaking-change check.** The `proto` job fetches `origin/main` fresh and
   runs `make proto-check PROTO_FETCH=false`. If the fetch fails, the job

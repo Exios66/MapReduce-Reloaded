@@ -30,6 +30,12 @@ ports are bound to `127.0.0.1` only.
   E7 (`bench/experiments.sh E7`). The coordinator runs with
   `-speculation=late`, so it starts backup attempts by LATE instead of the
   paper's rule (ADR 0019).
+- [`python-workers.yaml`](python-workers.yaml): override for a mixed cluster
+  (ADR 0027): two Go and two Python workers, in the memory and CPUs of the
+  usual four. It adds the service `python-worker`, built from
+  [`python-worker.Dockerfile`](../docker/python-worker.Dockerfile).
+  Prometheus scrapes both kinds. Not used by `make check` or `make e2e`; see
+  [interoperability](../../docs/interop.md).
 - `monitoring/`: Prometheus configuration and the Grafana dashboard
   for the `monitoring` profile.
 

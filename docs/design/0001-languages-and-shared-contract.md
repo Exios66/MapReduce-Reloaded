@@ -49,6 +49,7 @@ run on a laptop (Docker Compose) or a cluster (Kubernetes).
 - Cross-implementation ("interop") tests become a core part of CI (Phase 5).
 - Mixed clusters become possible: a Go coordinator driving Python workers, or
   Go workers running Python map/reduce functions. Python has the API, the
-  file format and local mode, and a coordinator server (#36, tested against
-  Go workers via `make py-e2e`); its worker and UDF host remain Phase 5
-  stretch work (#37, #38).
+  file format and local mode, a coordinator server (#36) and a worker (#37,
+  [ADR 0027](0027-python-worker.md)); `make py-e2e` runs the mixes
+  ([interoperability](../interop.md)). A host for Python functions on Go
+  workers remains stretch work (#38).

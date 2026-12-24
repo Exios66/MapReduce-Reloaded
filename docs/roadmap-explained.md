@@ -16,7 +16,8 @@ the simple one. This lets us *prove* the complex versions are correct rather
 than hope they are.
 
 **The shared contract.** Go is the main implementation. Python implements the
-same file format, hash and single-machine mode. Both languages must produce
+same file format, hash and single-machine mode, and has its own coordinator
+and worker. Both languages must produce
 identical bytes, which gives a second, independent correctness check.
 
 ## The phases
@@ -123,11 +124,14 @@ failing, and jobs still finish correctly.*
   ([design.md](../design.md)) and decision records. This makes the "faithful
   recreation" claim checkable.
 
-### Phase 5 — Python catches up (#35, #37–#39) · *stretch*
+### Phase 5 — Python catches up (#35–#39) · *stretch, mostly done*
 
-- Full Python worker (coordinator done).
-- Python map and reduce functions running on Go workers.
-- Every Go/Python combination tested against the oracle.
+- **#36, #37** A Python coordinator and a Python worker: done. See
+  [explainers/25-python-coordinator.md](explainers/25-python-coordinator.md)
+  and [explainers/26-python-worker.md](explainers/26-python-worker.md).
+- **#39** Clusters that mix Go and Python, tested against the oracle: done.
+  See [interop.md](interop.md).
+- **#38** Python map and reduce functions running on Go workers: open.
 
 ### Phase 6 — Modernise (#40–#55) · *partly in scope*
 
@@ -137,7 +141,7 @@ failing, and jobs still finish correctly.*
   - **#41** cloud object storage (S3, run locally with VersityGW);
   - **#42** compression.
 - **Stretch:**
-  - durable shuffle storage;
+  - durable shuffle storage (done, #43);
   - a standby coordinator that takes over automatically;
   - smarter slow-task detection;
   - skew handling;
@@ -146,7 +150,7 @@ failing, and jobs still finish correctly.*
   - encryption;
   - Kubernetes autoscaling;
   - Parquet;
-  - a job API;
+  - a job API (cancelling and listing jobs are done);
   - pipelines;
   - incremental runs;
   - WebAssembly.

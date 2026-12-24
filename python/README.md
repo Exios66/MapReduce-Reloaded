@@ -2,9 +2,9 @@
 
 The reference for the programming API, the MRKV file format and local mode.
 For the same uncompressed job, it writes the same bytes as the Go
-implementation. Its coordinator can also run a cluster of Go workers (#36);
-the workers are Go only so far
-([ADR 0001](../docs/design/0001-languages-and-shared-contract.md)).
+implementation. Its coordinator (#36) and its worker (#37) also run in a
+cluster, together or with the Go ones
+([interoperability](../docs/interop.md)).
 
 ```sh
 pip install -e ".[dev]"       # the package and the dev tools (from this directory)
@@ -16,13 +16,14 @@ Usage mirrors `mr run -local`:
 
 ```sh
 python -m mapreduce_reloaded run --local [-m M] [-r R] [--param NAME=VALUE]...
-    [--input-format text|kv] [--output-format text|kv] PROGRAM OUTPUT_DIR INPUT...
+    [--input-format text|kv] [--output-format text|kv]
+    [--intermediate-codec none|zstd|snappy] [--output-codec none|zstd|snappy]
+    PROGRAM OUTPUT_DIR INPUT...
 ```
 
 `PROGRAM` is an example name such as `wordcount`, or `module:attribute` naming
-your own `Program`. The Python local mode has no codec flags: jobs write
-uncompressed files, though the MRKV reader and writer handle every codec
-(zstd and Snappy need the optional `zstandard` and `python-snappy` packages).
+your own `Program`. zstd and Snappy need the optional `zstandard` and
+`python-snappy` packages (`pip install -e ".[compression]"`).
 
 ## The coordinator
 
@@ -32,10 +33,9 @@ uncompressed files, though the MRKV reader and writer handle every codec
 <!-- coderabbit-ai-generated-section:v1:e6395a2c67483670c3c56bd7f266dd5879949909b6073882f12937d81e1b2210 -->
 
 `python -m mapreduce_reloaded.coordinator` serves a coordinator as
-`go/cmd/coordinator` does, with the same flags and defaults except
-`-log-level`, which only the Go coordinator has. Leading-zero integers
-also parse differently: `-keep-jobs=010` means 10 in Python and 8 in Go.
-Go workers and `mr` work with it unchanged:
+`go/cmd/coordinator` does, with the same flags and defaults. Leading-zero
+integers parse differently: `-keep-jobs=010` means 10 in Python and 8 in Go.
+Workers of either kind and `mr` work with it unchanged:
 
 <!-- /coderabbit-ai-generated:v1 -->
 <!-- pyml enable md033 -->
@@ -44,7 +44,7 @@ Go workers and `mr` work with it unchanged:
 python -m mapreduce_reloaded.coordinator [-addr :7070] [-http :8080]
     [-data-dir dir] [-backups=false] [-speculation paper|late|off]
     [-keep-jobs n] [-max-task-failures n]
-    [-log-format text|json]
+    [-log-format text|json] [-log-level debug|info|warn|error]
 ```
 
 With `-data-dir` it logs every decision there and resumes from that log
@@ -54,14 +54,34 @@ so the Grafana dashboard reads either. `tests/test_coordinator_e2e.py` runs
 the Go end-to-end scenarios against it: word count, every example, a
 killed worker and a restarted coordinator.
 
+## The worker
+
+`python -m mapreduce_reloaded.worker` runs tasks for either coordinator, with
+the flags of `go/cmd/worker`:
+
+```sh
+python -m mapreduce_reloaded.worker [-coordinator localhost:7070]
+    [-listen :7071] [-advertise host:7071] [-work-dir dir]
+    [-http :8081] [-min-free-mib n]
+    [-log-format text|json] [-log-level debug|info|warn|error]
+```
+
+It runs the example programs over local files, one task at a time, so start
+one for each core. Go job files and `s3://` files need Go workers; the
+coordinator sends those jobs to them
+([explainer](../docs/explainers/26-python-worker.md)).
+
 ## Layout (`mapreduce_reloaded/`)
 
 | Module | Role |
 | --- | --- |
 | `api.py` | `Program`, `JobSpec`, the `@mapper`, `@reducer` and `@combiner` decorators, and the task context |
 | `local.py` | Local mode, with the same counters as Go |
+| `task.py`, `scope.py` | One map or reduce attempt, for local mode and the worker, and how to stop one early |
 | `split.py`, `extsort.py`, `combine.py` | Input splits, external sort, the combiner |
 | `coordinator/` | The coordinator, ported from `go/internal/coordinator` and `go/cmd/coordinator` (#36): task table, worker registry, gRPC service, recovery from its write-ahead log, the status page and `/metrics` (`statusweb.py`), and the entry point (`__main__.py`) |
+| `worker/` | The worker, ported from `go/internal/worker`, `go/internal/shuffle` and `go/cmd/worker` (#37): the task loop, the shuffle's server and client, the work directory, `/metrics`, and the entry point (`__main__.py`) |
+| `wire.py`, `net.py`, `logs.py`, `promtext.py` | What the coordinator and the worker share: message conversion and job validation, addresses and the HTTP server, logs, the metrics format |
 | `wal.py` | The write-ahead log, in the same file format as `go/internal/wal` |
 | `formats/` | The text format and the MRKV reader and writer |
 | `partition/` | The partition hash, checked against shared test vectors |

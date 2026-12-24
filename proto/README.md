@@ -6,7 +6,7 @@ generated from them and committed.
 
 | File | Contents |
 | --- | --- |
-| [`coordinator.proto`](mapreduce/v1/coordinator.proto) | `CoordinatorService`: `RegisterWorker`, `RequestTask`, `ReportTask`, `Heartbeat`, `SubmitJob`, `GetJobStatus`. Workers pull tasks; clients submit and monitor jobs. |
+| [`coordinator.proto`](mapreduce/v1/coordinator.proto) | `CoordinatorService`: `RegisterWorker`, `RequestTask`, `ReportTask`, `Heartbeat`, `SubmitJob`, `GetJobStatus`, `CancelJob`, `ListJobs`. Workers pull tasks; clients submit, monitor and cancel jobs. |
 | [`shuffle.proto`](mapreduce/v1/shuffle.proto) | `ShuffleService.FetchPartition`: a stream from the worker that holds a map task's output |
 | [`types.proto`](mapreduce/v1/types.proto) | Messages shared by both: `JobSpec`, tasks, attempts, counters, worker info |
 | [`log.proto`](mapreduce/v1/log.proto) | The records of the coordinator's write-ahead log ([ADR 0007](../docs/design/0007-write-ahead-log.md)) |

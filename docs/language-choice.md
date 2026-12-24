@@ -203,8 +203,9 @@ and a Python worker would never produce the same output.
 
 ADR 0001 rejects it because the interpreter and the GIL make Python a poor
 fit for the performance experiments in §5 of the paper. **That argument is
-not backed by a measurement in this repository:** no Python cluster exists,
-so no Python run was timed against a Go run. It rests on general
+not backed by a measurement in this repository:** a cluster of Python
+workers can run ([interoperability](interop.md)), but no experiment timed one
+against a Go run. It rests on general
 knowledge of the interpreter, not on a number from this repository. A Python-only
 system would also lack the second reading of the contract that makes the
 byte comparison possible.
@@ -212,8 +213,8 @@ byte comparison possible.
 ## 5. What the combination costs
 
 - **Dual maintenance.** The API, splitting, partitioning, sorting, the
-  combiner, the file format, local mode, the example programs and a
-  coordinator exist twice. Any change to the wire or file contract is made in
+  combiner, the file format, local mode, the example programs, the
+  coordinator and the worker exist twice. Any change to the wire or file contract is made in
   `proto/` or `docs/file-format.md` first, then in both languages (ADR 0001).
 - **Drift.** The two can disagree about something no shared file covers.
   What limits that:
@@ -223,35 +224,32 @@ byte comparison possible.
     CircleCI's `go` job installs Python for it;
   - the paper-mapping check, which keeps the docs pointing at code and
     tests that exist;
-  - `make py-e2e`, which runs the Python coordinator with the Go worker and
-    `mr` commands over localhost. It sets `MR_REQUIRE_GO`, so a skip fails
+  - `make py-e2e`, which runs mixes of the Go and Python coordinators and
+    workers over localhost. It sets `MR_REQUIRE_GO`, so a skip fails
     the `go` job;
   - `make proto-check`, so generated code cannot go stale;
   - per-package coverage floors in both languages (Python's are in
     `python/cover-floors.txt`, and its coverage is above 99%,
     [testing](testing.md#coverage)).
 
-  A vector tests only what it contains, and the example comparison runs in
-  local mode.
+  A vector tests only what it contains.
 
 ### The honest limit
 
 Do not read this as two equal implementations.
 
-- The **Compose cluster is Go only.** The image holds the `coordinator`,
-  `worker` and `mr` binaries and no Python.
-- A **Python coordinator exists and is tested**, with Go workers and the Go
-  client, by `make py-e2e`. That is the only mixed combination checked.
-- There is **no Python worker** (#37), and **no Python map or reduce
-  functions on Go workers** (#38). Job files are Go source, run by Yaegi.
-- The full matrix of Go and Python combinations is stretch work
-  ([roadmap](roadmap.md), [final report](report.md#future-work)).
+- The **Compose cluster is Go** unless the override
+  [`python-workers.yaml`](../deploy/compose/python-workers.yaml) adds Python
+  workers, and every experiment used Go alone.
+- The **Python worker runs fewer jobs** than the Go one: the example programs
+  over local files, one task at a time. It cannot load a job file or read
+  S3 ([interoperability](interop.md)).
+- There are **no Python map or reduce functions on Go workers** (#38). Job
+  files are Go source, run by Yaegi.
 
 So the shape is a production implementation plus an oracle, not a choice of
 two production clusters. The Python side shows the contract is
-language-independent for data and, through the coordinator, for the
-protocol. It does not show that a Python worker would be correct, because
-none exists.
+language-independent, for the data and for both halves of the protocol.
 
 ## 6. Alternatives rejected
 

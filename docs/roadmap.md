@@ -57,7 +57,7 @@ before it merges ([design.md](../design.md#process)):
 
 Items 1 and 2 are done (#164, #165), items 3, 4, 5 and 10 in #188, and
 item 8 in #177: Compose runs the coordinator with `-data-dir /out/wal`.
-Item 9 is done: E0–E6 were rerun and E7 run for the first time, all at one commit, `8f0ddb9` (E0 at `3a907de`), with five interleaved repeats (#344, #343, #349); the runs first published, E0–E5 in #179 and E6 in #247, are archived in `bench/evaluation/archive/`. Item 11 is open: comments on the agent-written #185 and #219 exist, and a review with inline comments before an agent-written PR merges is tracked in #269. Phase 5, the rest of Phase 6 and #59 stay stretch goals; LATE speculation (#284, tracked in #45) is built, and E7 measured it against the paper's rule (#349).
+Item 9 is done: E0–E6 were rerun and E7 run for the first time, all at one commit, `8f0ddb9` (E0 at `3a907de`), with five interleaved repeats (#344, #343, #349); the runs first published, E0–E5 in #179 and E6 in #247, are archived in `bench/evaluation/archive/`. Item 11 is open: comments on the agent-written #185 and #219 exist, and a review with inline comments before an agent-written PR merges is tracked in #269. The rest of Phase 5 (#38), the rest of Phase 6 and #59 stay stretch goals; LATE speculation (#284, tracked in #45) is built, and E7 measured it against the paper's rule (#349).
 
 ## Context
 
@@ -71,7 +71,7 @@ possible, then extend them for modern infrastructure and modern use cases.
   be deployed to Kubernetes.
 - **Languages:** Go is the primary implementation. Python is the
   reference implementation of the API, the file format and local mode, and it
-  also has a coordinator server (done, #36); a Python worker is stretch work (#37). The original system was C++; see
+  also has a coordinator server (#36) and a worker (#37). The original system was C++; see
   [ADR 0001](design/0001-languages-and-shared-contract.md) for why we use Go
   and Python instead.
 - **Key architectural idea:** both languages share one contract:
@@ -80,8 +80,8 @@ possible, then extend them for modern infrastructure and modern use cases.
   - a language-neutral partition hash.
 
   Running the same job through both implementations' local modes gives a
-  byte-for-byte correctness check. Mixing Go and Python components in one
-  cluster is the goal of Phase 5.
+  byte-for-byte correctness check, and `make py-e2e` runs clusters that mix
+  the two ([interoperability](interop.md)).
 
 ## Delivery scope (6 weeks)
 
@@ -97,8 +97,10 @@ week-by-week schedule and a plain-language walkthrough, is in
   - #57 and #58: benchmarks and the paper's §5 experiments;
   - #60: the final report.
 - **Stretch** (issues kept open with a `[stretch]` prefix):
-  - #35, #37–#39: Python distributed parity;
-  - #43–#55: the remaining modern extensions;
+  - #35, #37 and #39: the Python worker and the mixed clusters (done;
+    Python functions on Go workers, #38, are open);
+  - #43–#55: the remaining modern extensions, of which the durable shuffle
+    (#43) and cancelling and listing jobs (part of #52) are done;
   - #59: evaluation of the extensions. LATE (#284, tracked in #45) is built; its experiment
     E7 ran in #349: either backup rule cuts a mixed-speed sort by 32%, with no clear difference between them.
 - **Cluster host:** the course VM (Ubuntu 24.04.4 LTS, 4 vCPUs, 8 GB RAM, 35 GB disk with a 33 GB root, shared). The whole
@@ -165,7 +167,7 @@ Ranked by value. Tiers A and B are the "improve and fit modern use" deliverable.
 - **Pluggable storage** instead of GFS: local FS, **S3-compatible object storage** (VersityGW in Compose), and optionally GCS/Azure. The `Storage` interface handles listing, ranged reads and atomic commit.
 - **gRPC + protobuf** instead of the custom RPC layer. Supports streaming shuffle, deadlines and retries.
 - **Containers**: Docker images for the coordinator and worker, `docker-compose.yml` for a local cluster, and a Helm chart/manifests for Kubernetes.
-- **External shuffle service** (optional mode): map output persists in object storage or a shuffle daemon, so losing a worker no longer forces map tasks to re-run (contrast with F8). Both modes are kept so their behaviour can be benchmarked side by side.
+- **External shuffle service** (optional mode): map output persists in object storage or a shuffle daemon, so losing a worker no longer forces map tasks to re-run (contrast with F8). Both modes are kept so their behaviour can be benchmarked side by side. Implemented for object storage and the shared directory as `mr submit -shuffle storage` (#43, [ADR 0026](design/0026-durable-shuffle.md)), not yet benchmarked.
 - **Compression** (zstd/snappy) for intermediate and output files, plus checksums (CRC32C) on every block.
 
 **Tier B — robustness and operations**
@@ -184,7 +186,7 @@ Ranked by value. Tiers A and B are the "improve and fit modern use" deliverable.
 - **Columnar formats**: Parquet/Arrow input and output, and JSON Lines.
 - **Job DAGs / pipelines**: chain jobs (`map→reduce→map→reduce`) with a typed Python/Go builder API. This is a lightweight step toward Spark/Beam.
 - **Incremental and micro-batch mode**: re-run only over new input splits (content-hash cache), plus an optional windowed streaming mode.
-- **Job API**: REST and gRPC job submission, a `mr` CLI, a multi-job queue with fair scheduling.
+- **Job API**: REST and gRPC job submission, a `mr` CLI, a multi-job queue with fair scheduling. `mr cancel` and `mr list` are implemented ([ADR 0028](design/0028-cancel-and-list-jobs.md)).
 
 ---
 
@@ -212,7 +214,7 @@ Ranked by value. Tiers A and B are the "improve and fit modern use" deliverable.
 ```
 
 This is the target. Today storage is the local filesystem, a shared volume
-or an S3-compatible store (#41), every worker is Go, and the UDF host is Phase 5 stretch work.
+or an S3-compatible store (#41), workers are Go or Python, and the UDF host is Phase 5 stretch work.
 
 **Pull-based scheduling** (as in MIT 6.824): idle workers call `RequestTask`. This keeps the coordinator simple and makes heartbeats piggyback naturally.
 
@@ -245,7 +247,7 @@ MapReduce-Reloaded/
 │   └── examples/                # wordcount, grep, urlfreq, reverselinks, termvector, invertedindex, distsort
 ├── python/
 │   ├── pyproject.toml           # package: mapreduce_reloaded
-│   ├── mapreduce_reloaded/      # api, split, partition, formats, extsort, combine, local, wal, coordinator, examples
+│   ├── mapreduce_reloaded/      # api, split, partition, formats, extsort, combine, task, local, wal, coordinator, worker, examples
 │   └── tests/
 ├── deploy/{docker,compose}/     # images; 1 coordinator + 4 workers, monitoring profile
 ├── bench/                       # data generators, benchmark harness, evaluation results
@@ -255,7 +257,7 @@ MapReduce-Reloaded/
 └── Makefile                     # check, proto, test, lint, cluster-up, e2e
 ```
 
-`tests/interop/` (Phase 5) does not exist yet; the Python-coordinator interop coverage that does exist lives in `python/tests/test_coordinator_e2e.py` (`make py-e2e`).
+The Phase 5 interoperability tests live in `python/tests/test_interop_e2e.py` and `python/tests/test_coordinator_e2e.py` (`make py-e2e`), not in a directory of their own.
 
 ---
 
@@ -293,13 +295,14 @@ Each phase ends in a runnable, tested state.
 
 **Phase 5 — Python parity & interop**
 
-- Finish the Python worker (the coordinator is done, #36).
-- Python UDF host for Go workers (subprocess over stdio, using the proto framing).
-- Interop matrix in `tests/interop/`: {Go, Py} coordinator × {Go, Py} worker × {Go, Py} UDF, all byte-identical to local mode.
+- Python coordinator (done, #36).
+- Python worker (done, #37, [ADR 0027](design/0027-python-worker.md)).
+- Interop matrix: {Go, Py} coordinator × {Go, Py, mixed} workers, all byte-identical to local mode (done, #39, [interoperability](interop.md)).
+- Python UDF host for Go workers (subprocess over stdio, using the proto framing): open (#38). The matrix gains a {Go, Py} UDF dimension with it.
 
 **Phase 6 — Modern extensions (Tier A → B → C)**
 
-- In order: S3 storage → compression and checksums → external shuffle mode → coordinator HA (etcd lease) → LATE speculation (done, #284; measured by E7, #349) → skew/range partitioner → mTLS → Helm + KEDA → Parquet/JSONL → pipelines/DAG → incremental mode.
+- In order: S3 storage → compression and checksums → external shuffle mode (done, #43) → coordinator HA (etcd lease) → LATE speculation (done, #284; measured by E7, #349) → skew/range partitioner → mTLS → Helm + KEDA → Parquet/JSONL → pipelines/DAG → incremental mode.
 
 **Phase 7 — Evaluation & write-up**
 
@@ -314,7 +317,7 @@ Each phase ends in a runnable, tested state.
 ## 6. Key technical choices
 
 - **Go libraries:** `google.golang.org/grpc`, `google.golang.org/protobuf`, `aws-sdk-go-v2` for the s3 backend (with `gofakes3` as its test server), `klauspost/compress` for the zstd and Snappy codecs (#42), and the standard library. `log/slog` for logs; `/metrics` is written by `internal/promtext`, not `prometheus/client_golang`; the WAL is one file of checksummed records (`internal/wal`), not `bbolt`. Planned: `hashicorp/raft` or `etcd/client/v3` (Tier B).
-- **Python libraries:** `grpcio` and `protobuf`, with `pytest`, `hypothesis` and `ruff` for development. `zstandard` and `python-snappy` are its optional `compression` extra. Planned: `asyncio` for the Phase 5 cluster, `boto3`, `pyarrow`.
+- **Python libraries:** `grpcio` and `protobuf`, with `pytest`, `hypothesis` and `ruff` for development. `zstandard` and `python-snappy` are its optional `compression` extra. The worker's shuffle server uses `asyncio`. Planned: `boto3`, `pyarrow`.
 - **Determinism:** the hash partitioner uses a fixed, language-independent hash (FNV-1a 64 over key bytes), so Go and Python place the same key in the same partition.
 - **Exactly-once output:** a task attempt ID goes into temp filenames. The coordinator accepts only the first `ReportTask(COMPLETED)` per task; later attempts are discarded.
 
@@ -325,6 +328,6 @@ Each phase ends in a runnable, tested state.
 - **Unit tests:** partitioner (cross-language hash vectors), external sort, record framing round-trip, task-table state machine (property-based).
 - **Golden tests:** every example job in distributed mode must produce output identical to `--local` mode on a fixed corpus (e.g. Project Gutenberg texts and a synthetic web-link graph).
 - **Fault-injection tests:** `cd go && go test ./internal/worker -run TestChaos -chaos.runs=50` (3 runs by default in `make check`). `make chaos` does the same on the Compose cluster's containers (`docker kill`, `docker pause`, coordinator crashes), seeded (#29).
-- **Interop tests:** the Phase 5 matrix.
+- **Interop tests:** the Phase 5 matrix, `make py-e2e`.
 - **End-to-end smoke test:** `make e2e` starts the Compose cluster, submits word count with `mr submit`, compares the output with the golden output, and checks the job's reduce tasks in `/metrics`.
 - **Benchmarks** (`bench/`): throughput, job completion time, and the cost of stragglers with and without backup tasks.

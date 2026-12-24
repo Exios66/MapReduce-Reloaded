@@ -274,10 +274,12 @@ checking claims instead of trusting them.
 
 Kept open as `[stretch]` issues:
 
-- **Python parity (#35, #37–#39):** a Python worker, Python
-  map and reduce functions on Go workers, and a test matrix over every
-  Go/Python combination.
-- **Modern extensions (#43–#55):** an external shuffle service,
+- **Python functions on Go workers (#38).** Python has a coordinator and a
+  worker that mix with the Go ones ([interoperability](interop.md)), but a
+  program written in Python runs in local mode only.
+- **Modern extensions (#44–#55):** measuring the durable shuffle against the
+  paper's (built as `mr submit -shuffle storage`, #43,
+  [ADR 0026](design/0026-durable-shuffle.md)),
   coordinator high availability, LATE-style speculation (built as an
   opt-in coordinator mode [2], [ADR 0019](design/0019-late-speculation.md), and
   measured by E7 against the paper's rule: no clear difference in time,
