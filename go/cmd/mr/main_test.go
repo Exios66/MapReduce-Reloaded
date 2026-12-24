@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -617,6 +618,16 @@ func TestSubmitWaitSurvivesCoordinatorRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "coordinator.log")
 	cfg := coordinator.Config{RetryAfter: 10 * time.Millisecond}
 	addr := "127.0.0.1:0"
+	// Closed at the first request for the job's status: the client has its
+	// ID by then. One that never hears it cannot wait for the job.
+	polled := make(chan struct{})
+	var once sync.Once
+	watch := func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if info.FullMethod == pb.CoordinatorService_GetJobStatus_FullMethodName {
+			once.Do(func() { close(polled) })
+		}
+		return handler(ctx, req)
+	}
 	start := func() (srv *coordinator.Server, stop func()) {
 		t.Helper()
 		srv, log, err := coordinator.Recover(cfg, path)
@@ -628,20 +639,22 @@ func TestSubmitWaitSurvivesCoordinatorRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		addr = lis.Addr().String()
-		gs := grpc.NewServer()
+		gs := grpc.NewServer(grpc.UnaryInterceptor(watch))
 		pb.RegisterCoordinatorServiceServer(gs, srv)
 		go func() { _ = gs.Serve(lis) }()
 		return srv, func() { gs.Stop(); _ = log.Close() }
 	}
-	srv, stop := start()
+	_, stop := start()
 
 	var stdout, stderr strings.Builder
 	submitted := make(chan error, 1)
 	go func() {
 		submitted <- run([]string{"submit", "-coordinator", addr, "-r", "1", "-wait", "wordcount", filepath.Join(t.TempDir(), "out"), raven}, &stdout, &stderr)
 	}()
-	for len(srv.Status().Jobs) == 0 {
-		time.Sleep(5 * time.Millisecond)
+	select {
+	case <-polled:
+	case err := <-submitted:
+		t.Fatalf("submit -wait ended before it asked for the job's status: %v", err)
 	}
 	stop()
 	time.Sleep(3 * pollInterval) // the client polls at least once while it is down
@@ -650,7 +663,7 @@ func TestSubmitWaitSurvivesCoordinatorRestart(t *testing.T) {
 		t.Fatalf("submit -wait gave up while the coordinator restarted: %v", err)
 	default:
 	}
-	srv, stop = start()
+	srv, stop := start()
 	defer stop()
 
 	client, closeConn, err := dial(addr)
