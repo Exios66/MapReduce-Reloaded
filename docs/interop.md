@@ -18,6 +18,13 @@ compares each job's part files with those `mr run -local` writes.
 | Programs | `wordcount`, `invertedindex`, `distsort` |
 | Shuffle and codec | from the workers with zstd; through shared storage uncompressed ([ADR 0026](design/0026-durable-shuffle.md)) |
 
+Every combination passes, for all three programs:
+
+| | Go workers | Python workers | Both |
+| --- | --- | --- | --- |
+| **Go coordinator** | pass | pass | pass |
+| **Python coordinator** | pass | pass | pass |
+
 It also checks that:
 
 - a job survives losing a worker of either kind in a mixed cluster;

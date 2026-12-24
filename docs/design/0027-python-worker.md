@@ -58,8 +58,10 @@ panic is in Go.
 
 ## Alternatives rejected
 
-- **A child process for each attempt or worker.** It isolates user code and
-  can be killed, but every record or file would cross a process boundary, and
+- **`multiprocessing` for user functions**, as #37 first asked, or a child
+  process for each attempt. A worker is already a process, so one for each
+  core gets round the interpreter lock without a second level of processes. A
+  child would isolate user code and could be killed, but every record or file would cross a process boundary, and
   the coordinator already handles the loss of a whole worker.
 - **Several tasks at a time in threads.** They would share one core.
 - **Letting unsuitable tasks fail and move on.** Each failure counts towards
