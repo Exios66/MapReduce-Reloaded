@@ -1,7 +1,8 @@
 """Serves a coordinator's status over HTTP (§4.8), mirroring
 go/internal/statusweb: a page for people, refreshed every few seconds, and
 Prometheus metrics at /metrics, with the same metric names and labels as
-the Go coordinator, so one dashboard reads either."""
+the Go coordinator, so one dashboard reads either. It serves the job API
+beside them if it is given one (ADR 0030)."""
 
 import html
 import json
@@ -12,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from mapreduce_reloaded import promtext
+from mapreduce_reloaded.coordinator import restapi
 from mapreduce_reloaded.coordinator.server import (
     OUTCOME_COMPLETED,
     OUTCOME_FAILED,
@@ -592,9 +594,12 @@ def status_json(st: Status) -> bytes:
     return (json.dumps(doc) + "\n").encode()
 
 
-def handler(source: Callable[[], Status]) -> type[BaseHTTPRequestHandler]:
+def handler(
+    source: Callable[[], Status], api: restapi.Api | None = None
+) -> type[BaseHTTPRequestHandler]:
     """Returns a request handler that serves the status page at / and the
-    metrics at /metrics, taking a fresh status from source for each."""
+    metrics at /metrics, taking a fresh status from source for each, and api,
+    if not None, at /api/."""
 
     class Handler(BaseHTTPRequestHandler):
         timeout = READ_TIMEOUT
@@ -604,6 +609,9 @@ def handler(source: Callable[[], Status]) -> type[BaseHTTPRequestHandler]:
             page in dark mode. Returns HTTP 404 for other paths; source and
             rendering exceptions propagate from this method."""
             parts = urlsplit(self.path)
+            if api is not None and parts.path.startswith("/api/"):
+                self._call(parts.path)
+                return
             if parts.path == "/":
                 dark = parse_qs(parts.query).get("theme") == ["dark"]
                 body, ctype = page(source(), dark).encode(), "text/html; charset=utf-8"
@@ -621,6 +629,26 @@ def handler(source: Callable[[], Status]) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(body)
 
+        def do_POST(self):
+            """Passes a request to the API; nothing else takes one."""
+            path = urlsplit(self.path).path
+            if api is not None and path.startswith("/api/"):
+                self._call(path)
+            else:
+                self.send_error(501, f"Unsupported method ({self.command!r})")
+
+        do_PUT = do_PATCH = do_DELETE = do_POST
+
+        def _call(self, path):
+            """Answers a request for path with the API's reply."""
+            reply = api.handle(self.command, path, self.headers, self.rfile)
+            self.send_response(reply.status)
+            for name, value in reply.headers.items():
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(reply.body)))
+            self.end_headers()
+            self.wfile.write(reply.body)
+
         def log_message(self, format, *args):
             """Suppresses HTTP request and error log messages."""
             pass  # as the Go server, which logs no requests
@@ -628,6 +656,9 @@ def handler(source: Callable[[], Status]) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
-def serve(address: tuple[str, int], source: Callable[[], Status]) -> ThreadingHTTPServer:
-    """Serves the status page and metrics at address, as net.serve_http does."""
-    return serve_http(address, handler(source))
+def serve(
+    address: tuple[str, int], source: Callable[[], Status], api: restapi.Api | None = None
+) -> ThreadingHTTPServer:
+    """Serves the status page and metrics, and api if not None, at address, as
+    net.serve_http does."""
+    return serve_http(address, handler(source, api))
