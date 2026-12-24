@@ -8,7 +8,7 @@ as key, a tab, value and "\\n".
 """
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 Pair = tuple[bytes, bytes]
@@ -49,7 +49,9 @@ class Text:
     def splits(self, path: str, split_size: int) -> list[Split]:
         return byte_splits(path, split_size)
 
-    def read(self, split: Split) -> Iterator[Pair]:
+    def read(self, split: Split, moved: Callable[[int], object] | None = None) -> Iterator[Pair]:
+        """Yields the split's records, after calling moved, if given, with the
+        offset in the file at which the record ends."""
         with open(split.path, "rb") as f:
             # Start one byte early: if that byte ends a line, the line at
             # split.start is ours; otherwise it belongs to the previous split.
@@ -66,8 +68,10 @@ class Text:
                     return
                 pos += len(skipped)
             while pos < split.end and (line := f.readline()):
-                yield str(pos).encode(), line.removesuffix(b"\n").removesuffix(b"\r")
-                pos += len(line)
+                start, pos = pos, pos + len(line)
+                if moved is not None:
+                    moved(pos)
+                yield str(start).encode(), line.removesuffix(b"\n").removesuffix(b"\r")
 
     def create(self, path: str) -> "TextWriter":
         return TextWriter(path)

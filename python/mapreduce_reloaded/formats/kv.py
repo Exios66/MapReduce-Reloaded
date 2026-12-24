@@ -34,6 +34,8 @@ _COMPRESSORS = {
     CODEC_ZSTD: ("zstandard", "zstandard", "zstd"),
     CODEC_SNAPPY: ("snappy", "python-snappy", "snappy"),
 }
+# The codecs by the names job specs and flags use, as go/internal/formats/kv.
+CODECS = {"none": CODEC_NONE, "zstd": CODEC_ZSTD, "snappy": CODEC_SNAPPY}
 _U32 = struct.Struct("<I")
 _BLOCK = struct.Struct("<III")  # stored_len, record_count, checksum
 _TOTALS = struct.Struct("<QQ")  # total_records, block_count
@@ -78,6 +80,28 @@ def _load(codec: int):
         return importlib.import_module(module)
     except ImportError:
         raise ImportError(f"{name} needs the {package} package") from None
+
+
+def parse_codec(name: str) -> int:
+    """Returns the codec called name; "" means "none". Raises ValueError for
+    an unknown one."""
+    try:
+        return CODECS[name or "none"]
+    except KeyError:
+        raise ValueError(f"unsupported_codec: {name!r}") from None
+
+
+def available_codecs() -> list[str]:
+    """Returns the names of the codecs whose packages are installed."""
+    names = []
+    for name, codec in CODECS.items():
+        try:
+            if codec != CODEC_NONE:
+                _load(codec)
+        except ImportError:
+            continue
+        names.append(name)
+    return names
 
 
 def _uvarint(n: int) -> bytes:

@@ -54,7 +54,7 @@ class Context:
         *,
         params: Mapping[str, str] | None = None,
         input: str = "",
-        logger: logging.Logger | None = None,
+        logger: logging.Logger | logging.LoggerAdapter | None = None,
         on_count: Callable[[str, int], None] | None = None,
         on_side_output: Callable[[str], BinaryIO] | None = None,
     ):
@@ -144,6 +144,9 @@ class JobSpec:
     input_format: str = "text"
     output_format: str = "text"
     params: Mapping[str, str] = field(default_factory=dict)
+    # Compression of map output, and of kv output: none, zstd or snappy.
+    intermediate_codec: str = ""
+    output_codec: str = ""
 
     def __post_init__(self):
         problems = [
