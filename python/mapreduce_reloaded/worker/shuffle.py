@@ -129,18 +129,19 @@ class _Watchdog:
 
     def __init__(self, timeout: float):
         self._timeout = timeout
-        self._watched: tuple[float, grpc.Call] | None = None
+        self._watched: tuple[float, grpc.Call] | None = None  # set only by receive
+        self._expired: grpc.Call | None = None  # the last call cancelled; set only by _watch
         self._stop = threading.Event()
         threading.Thread(target=self._watch, daemon=True).start()
 
     def receive(self, call) -> shuffle_pb2.FetchPartitionResponse:
         """Returns the next message of call. Raises StopIteration at its end,
         and IdleError, cancelling it, if none comes in time."""
-        watched = self._watched = (time.monotonic() + self._timeout, call)
+        self._watched = (time.monotonic() + self._timeout, call)
         try:
             return next(call)
         except grpc.RpcError:
-            if self._watched is not watched:
+            if self._expired is call:
                 raise IdleError(f"shuffle: no data for {self._timeout:g}s") from None
             raise
         finally:
@@ -150,7 +151,7 @@ class _Watchdog:
         while not self._stop.wait(min(1.0, self._timeout / 4)):
             watched = self._watched
             if watched is not None and time.monotonic() > watched[0]:
-                self._watched = None  # tells receive why its call ended
+                self._expired = watched[1]  # tells receive why its call ended
                 watched[1].cancel()
 
     def close(self) -> None:

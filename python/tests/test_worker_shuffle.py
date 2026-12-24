@@ -4,7 +4,9 @@ go/internal/shuffle."""
 import contextlib
 import random
 import threading
+import time
 from concurrent import futures
+from types import SimpleNamespace
 
 import grpc
 import pytest
@@ -161,6 +163,54 @@ def test_fetch_that_stalls_for_ever_times_out(flaky, clients):
     with clients.open(addr, request()) as r, pytest.raises(shuffle.IdleError):
         r.read()
     assert len(f.offsets) == MAX_RETRIES + 1
+
+
+class Call:
+    """A call whose data comes when arrived is set, or that ends when it is
+    cancelled."""
+
+    def __init__(self):
+        self.waited, self.arrived, self.cancelled = (threading.Event() for _ in range(3))
+
+    def __next__(self):
+        self.waited.set()
+        self.arrived.wait()
+        if self.cancelled.is_set():
+            raise grpc.RpcError
+        return "data"
+
+    def cancel(self):
+        self.cancelled.set()
+        self.arrived.set()
+
+
+def test_watchdog_keeps_watching_as_a_late_call_ends(monkeypatch):
+    """A merge waits for one map output after another. One whose data comes
+    just as the watchdog gives up on it leaves the next one watched."""
+    late, stalled = Call(), Call()
+    main = threading.current_thread()
+
+    def monotonic():
+        if threading.current_thread() is main or late.arrived.is_set():
+            return time.monotonic()
+        # The watchdog has seen late, whose time is up, but not yet ended it.
+        late.arrived.set()
+        stalled.waited.wait()
+        return time.monotonic() + 1
+
+    monkeypatch.setattr(shuffle, "time", SimpleNamespace(monotonic=monotonic))
+    watchdog = shuffle._Watchdog(0.2)
+    rescued = threading.Event()
+    rescue = threading.Timer(5, lambda: (rescued.set(), stalled.cancel()))
+    rescue.start()
+    try:
+        assert watchdog.receive(late) == "data"
+        with pytest.raises(shuffle.IdleError):
+            watchdog.receive(stalled)
+        assert not rescued.is_set(), "the watchdog never ended the stalled call"
+    finally:
+        rescue.cancel()
+        watchdog.close()
 
 
 def test_cancel_ends_a_fetch(flaky):
