@@ -86,7 +86,7 @@ flowchart LR
     end
 
     mr -- "gRPC to 127.0.0.1:18770, which is :7070" --> coord
-    browser -- "HTTP 127.0.0.1:18780, which is :8080<br/>status page and /metrics" --> coord
+    browser -- "HTTP 127.0.0.1:18780, which is :8080<br/>status page, /metrics and job API" --> coord
     browser -- "HTTP 127.0.0.1:13000, which is :3000" --> graf
     browser -- "HTTP 127.0.0.1:19090, which is :9090" --> prom
     w -- "gRPC coordinator:7070<br/>RegisterWorker, Heartbeat, RequestTask, ReportTask" --> coord
@@ -132,7 +132,7 @@ and does not wait for readiness; workers also wait for it themselves).
 
 | Service | Profile | Image | Command | Memory, CPU | Container port, host port | Mounts |
 | --- | --- | --- | --- | --- | --- | --- |
-| `coordinator` | none | `mapreduce-reloaded`, built from `go/` | `coordinator -addr :7070 -http :8080 -data-dir /out/wal` | `mem_limit: 256m`, no CPU limit | 7070 gRPC, host 18770; 8080 status page and `/metrics`, host 18780 | `data/` at `/data`, `testdata/corpus` at `/corpus` (read-only), volume `output` at `/out` |
+| `coordinator` | none | `mapreduce-reloaded`, built from `go/` | `coordinator -addr :7070 -http :8080 -api -data-dir /out/wal` | `mem_limit: 256m`, no CPU limit | 7070 gRPC, host 18770; 8080 status page, `/metrics` and the job API, host 18780 | `data/` at `/data`, `testdata/corpus` at `/corpus` (read-only), volume `output` at `/out` |
 | `worker` | none | `mapreduce-reloaded` | `worker -coordinator coordinator:7070 -http :8081 -min-free-mib 2048` | `mem_limit: 768m`, `cpus: 1`, 4 replicas | 8081 `/metrics`, not published; 7071 shuffle, the worker's default `-listen`, not published | the same three mounts |
 | `mr` | `tools` | `mapreduce-reloaded` | entrypoint `mr`, arguments from `run` | `mem_limit: 128m`, no CPU limit | none | the same three mounts |
 | `s3` | `s3` | `versity/versitygw:v1.9.0` | `--port :9000 posix /data` | `mem_limit: 256m`, no CPU limit | 9000, host 18790 | `testdata/corpus` at `/data/corpus` (read-only), volume `s3-output` at `/data/out` |
@@ -193,7 +193,7 @@ workers call `coordinator:7070`, Prometheus calls `coordinator:8080` and
 | Port | Where | Protocol | Published on the host? |
 | --- | --- | --- | --- |
 | 7070 | coordinator | gRPC: `SubmitJob`, `GetJobStatus`, `CancelJob`, `ListJobs`, and the workers' four calls | `127.0.0.1:18770` |
-| 8080 | coordinator | HTTP: status page, `/metrics` | `127.0.0.1:18780` |
+| 8080 | coordinator | HTTP: status page, `/metrics`, `/api/v1/jobs` | `127.0.0.1:18780` |
 | 7071 | each worker | gRPC: `ShuffleService.FetchPartition` | no |
 | 8081 | each worker | HTTP: `/metrics` | no |
 | 9000 | s3 | S3 API over HTTP | `127.0.0.1:18790` |

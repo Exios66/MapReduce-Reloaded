@@ -15,6 +15,29 @@ cut a release.
 
 ### Added
 
+- Job files: a job can be one Python file, `mr submit my_job.py OUT IN`, as well
+  as one Go file. Go workers started with `-python PATH` run Python files and
+  Python workers started with `-mr PATH` run Go ones, in a process beside the
+  worker, with the same output, counters and bad-record skipping.
+  `examples/wordcount.py` is one, and `mr run -local` takes them too (ADR 0029)
+  (#380).
+- Coordinators: several jobs run at once. A free worker goes to the job with the
+  highest `mr submit -priority N`, and jobs of the same priority share the
+  workers equally (ADR 0030) (#380).
+- Coordinators: with `-api`, a job API over HTTP beside the status page, to
+  submit, list, inspect and cancel jobs and read their attempts' errors and
+  logs. `proto/openapi.json` describes it. It has no authentication, so it is
+  off by default; `deploy/compose/compose.yaml` turns it on, on `127.0.0.1` only
+  (ADR 0030, `docs/explainers/27-job-service.md`) (#380).
+- Python client: `mapreduce_reloaded.client.Client` submits a program or a job
+  file over that API, waits for it, lists and cancels jobs (#380).
+- Client: `mr logs JOB` prints the error of each task attempt that failed and
+  the last 4 KiB that its code logged (#380).
+- Deploy: `deploy/compose/python-udf.yaml` runs the four Go workers in an image
+  with Python, so that they run Python job files (#380).
+- Tests: `make py-e2e` runs job files in both languages on every mix of
+  coordinators and workers, two jobs at once, and a coordinator replaced by the
+  other language's with two jobs running (`docs/interop.md`) (#380).
 - Python worker: `python -m mapreduce_reloaded.worker` runs map and reduce
   tasks for either coordinator, with the flags, metrics and file layout of the
   Go worker. It runs the example programs over local files, one task at a time;
@@ -245,6 +268,10 @@ cut a release.
 
 ### Changed
 
+- Coordinators: a submission while another job runs is accepted. It is refused
+  only if both jobs write to the same output directory, and a job is `PENDING`
+  until its first task starts. A log with several running jobs cannot be read by
+  an older coordinator (ADR 0030) (#380).
 - Coordinators: a job ends with its last reduce task. It used to wait as well
   for map tasks that a lost worker had sent back, whose output nothing needed.
   Jobs in a log written before this change are replayed by the old rule (ADR

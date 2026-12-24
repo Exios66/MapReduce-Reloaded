@@ -323,6 +323,8 @@ def test_cli_errors(capsys, args, want):
 def test_load():
     assert load("wordcount") is program
     assert load("mapreduce_reloaded.examples.wordcount:program") is program
+    job_file = load(str(Path(__file__).parents[2] / "examples/wordcount.py"))
+    assert job_file.reducer is job_file.combiner and job_file is not program
     with pytest.raises(TypeError, match="not a Program"):
         load("mapreduce_reloaded.examples.wordcount:wc_map")
 

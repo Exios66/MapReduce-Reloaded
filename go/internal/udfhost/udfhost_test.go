@@ -422,9 +422,9 @@ func TestAProgramInThisProcessNeedsNoHost(t *testing.T) {
 }
 
 func TestNoHostForTheLanguage(t *testing.T) {
-	p := Program(&pb.JobSpec{Program: "wc.py", ProgramLanguage: "python"}, nil)
+	p := Program(&pb.JobSpec{Program: "wc.x", ProgramLanguage: "x"}, nil)
 	_, err := Open(context.Background(), p, newTestContext())
-	if err == nil || !strings.Contains(err.Error(), "wc.py is a python job file") {
+	if err == nil || !strings.Contains(err.Error(), "wc.x is a x job file") {
 		t.Errorf("Open: %v", err)
 	}
 	if err := errors.Join(p.Mapper.Map(nil, nil, nil, nil), p.Reducer.Reduce(nil, nil, nil, nil)); err == nil {

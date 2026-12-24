@@ -124,14 +124,16 @@ failing, and jobs still finish correctly.*
   ([design.md](../design.md)) and decision records. This makes the "faithful
   recreation" claim checkable.
 
-### Phase 5 — Python catches up (#35–#39) · *stretch, mostly done*
+### Phase 5 — Python catches up (#35–#39) · *stretch, done*
 
 - **#36, #37** A Python coordinator and a Python worker: done. See
   [explainers/25-python-coordinator.md](explainers/25-python-coordinator.md)
   and [explainers/26-python-worker.md](explainers/26-python-worker.md).
 - **#39** Clusters that mix Go and Python, tested against the oracle: done.
   See [interop.md](interop.md).
-- **#38** Python map and reduce functions running on Go workers: open.
+- **#38** Python map and reduce functions running on Go workers: done, as
+  Python job files. See
+  [ADR 0029](design/0029-job-files-in-both-languages.md).
 
 ### Phase 6 — Modernise (#40–#55) · *partly in scope*
 
@@ -150,7 +152,7 @@ failing, and jobs still finish correctly.*
   - encryption;
   - Kubernetes autoscaling;
   - Parquet;
-  - a job API (cancelling and listing jobs are done);
+  - a job service: several jobs at once, and an HTTP API (done, #52);
   - pipelines;
   - incremental runs;
   - WebAssembly.

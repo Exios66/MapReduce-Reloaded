@@ -14,6 +14,7 @@ import (
 
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	mrtask "github.com/exios66/mapreduce-reloaded/go/internal/task"
+	"github.com/exios66/mapreduce-reloaded/go/internal/wire"
 )
 
 // oneLine writes a one-line input file and returns its path.
@@ -285,8 +286,8 @@ func TestWorkerCapabilities(t *testing.T) {
 		{"job file", all, &pb.JobSpec{Program: "x.go", ProgramSource: "package job"}, ""},
 		{"no job files", &pb.WorkerCapabilities{Programs: []string{"x.go"}}, &pb.JobSpec{Program: "x.go", ProgramSource: "package job"}, "go job files"},
 		{"go job file by name", all, &pb.JobSpec{Program: "x", ProgramSource: "package job", ProgramLanguage: "go"}, ""},
-		{"python job file", all, &pb.JobSpec{Program: "x.py", ProgramSource: "x", ProgramLanguage: "python"}, "python job files"},
-		{"python too", &pb.WorkerCapabilities{JobFileLanguages: []string{"go", "python"}}, &pb.JobSpec{Program: "x.py", ProgramSource: "x", ProgramLanguage: "python"}, ""},
+		{"other job file", all, &pb.JobSpec{Program: "x.py", ProgramSource: "x", ProgramLanguage: wire.LanguagePython}, wire.LanguagePython + " job files"},
+		{"both job files", &pb.WorkerCapabilities{JobFileLanguages: []string{wire.LanguageGo, wire.LanguagePython}}, &pb.JobSpec{Program: "x.py", ProgramSource: "x", ProgramLanguage: wire.LanguagePython}, ""},
 		{"map codec", all, &pb.JobSpec{Program: "wordcount", IntermediateCodec: "snappy"}, `codec "snappy"`},
 		{"output codec", all, &pb.JobSpec{Program: "wordcount", OutputCodec: "snappy"}, `codec "snappy"`},
 		{"input scheme", &pb.WorkerCapabilities{Programs: []string{"wordcount"}}, &pb.JobSpec{Program: "wordcount", Inputs: []string{"file:///a", "s3://b/i"}}, "s3:// storage"},

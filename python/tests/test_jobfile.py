@@ -46,9 +46,15 @@ def test_a_job_file_may_use_what_looks_itself_up_by_module():
         ("#" * (jobfile.MAX_SIZE + 1), "the limit is 1 MiB"),
         (GOOD.replace("@mapper", ""), "mapper must be a @mapper"),
         (GOOD.replace("@reducer", ""), "reducer must be a @reducer"),
+        (GOOD.replace("(m, r)", "(m, r, combiner=len)"), "combiner must be a @combiner"),
     ],
 )
 def test_a_bad_job_file_is_a_value_error(source, why):
     with pytest.raises(ValueError, match="^job file: ") as e:
         jobfile.load(source)
     assert why in str(e.value)
+
+
+def test_an_interrupt_stops_the_worker_and_not_only_the_job():
+    with pytest.raises(KeyboardInterrupt):
+        jobfile.load("raise KeyboardInterrupt\n")

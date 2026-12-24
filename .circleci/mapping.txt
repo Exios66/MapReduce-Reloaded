@@ -48,6 +48,11 @@
 # The Go status page's stylesheet: a Python test checks the Python page matches it.
 ^go/internal/statusweb/status\.html$ run-python
 
+# The HTTP API's description: tests of both coordinators compare it with
+# their routes, and the Python one also with the messages.
+^proto/openapi\.json$ run-go
+^proto/openapi\.json$ run-python
+
 # Shared test data: the Go and Python tests both read it.
 ^testdata/ run-go
 ^testdata/ run-python

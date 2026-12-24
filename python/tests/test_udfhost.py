@@ -105,6 +105,19 @@ def test_hosted_attempts_match(tmp_path, monkeypatch):
     assert counts["skipped.records"] == 2 and counts["combine.output.records"] > 100
 
 
+def test_an_error_that_names_no_record_blames_none(tmp_path):
+    bad = JOB.replace("len(k) % r", "9")
+    with pytest.raises(udfhost.UserError, match="the partitioner returned 9"):
+        run_map(udfhost.program(job(bad), HOST), tmp_path)
+
+
+def run_map(program, tmp_path):
+    text = tmp_path / "in.txt"
+    text.write_text("a line\n")
+    spec = JobSpec(program, (str(text),), str(tmp_path / "out"), 1, params={"mark": "!"})
+    task.run_map(spec, TaskID("map", 0), Split(str(text), 0, 7), str(tmp_path))
+
+
 def test_the_worker_partitions_if_the_job_does_not():
     source = JOB.replace(", partitioner=lambda k, r: len(k) % r", "")
     for fields in ({"source": source}, {"partitioner": "hash"}):
@@ -181,6 +194,44 @@ def test_the_host_dies():
     with pytest.raises(udfhost.HostError, match="/no/such"):
         with opened(command=["/no/such"]):
             pass
+
+
+# A host that answers each request with the next of REPLIES.
+FAKE = """
+import struct, sys
+from mapreduce_reloaded.gen.mapreduce.v1.udf_pb2 import *
+for reply in [REPLIES]:
+    sys.stdin.buffer.read(struct.unpack(">I", sys.stdin.buffer.read(4))[0])
+    data = reply.SerializeToString()
+    sys.stdout.buffer.write(struct.pack(">I", len(data)) + data)
+    sys.stdout.buffer.flush()
+"""
+
+
+@pytest.mark.parametrize(
+    "replies, error, message",
+    [
+        ("UdfReply(done=UdfDone())", udfhost.HostError, "did not say that it is ready"),
+        (
+            "UdfReply(ready=UdfReady()), UdfReply(keys=[b''], values=[b''], partitions=[1])",
+            udfhost.UserError,
+            "the partitioner returned 1; there are 1 partitions",
+        ),
+    ],
+)
+def test_a_host_that_breaks_the_protocol(replies, error, message):
+    command = [sys.executable, "-c", FAKE.replace("REPLIES", replies)]
+    with pytest.raises(error, match=message):
+        with opened(command=command) as host:
+            list(host.call(udfhost.MAP, [(b"", b"a")]))
+
+
+def test_a_host_that_has_gone_before_the_next_request():
+    source = "import os, threading\nthreading.Timer(0.2, os._exit, [3]).start()\n" + JOB
+    with pytest.raises(udfhost.HostError, match="ended early: exit status 3"):
+        with opened(source) as host:
+            assert host._p.wait(30) == 3
+            list(host.call(udfhost.MAP, [(b"", b"a")]))
 
 
 def test_an_input_error_ends_the_call():

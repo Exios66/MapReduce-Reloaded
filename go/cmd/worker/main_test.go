@@ -19,6 +19,7 @@ import (
 
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	"github.com/exios66/mapreduce-reloaded/go/internal/coordinator"
+	"github.com/exios66/mapreduce-reloaded/go/internal/wire"
 )
 
 func TestParseDefaults(t *testing.T) {
@@ -252,7 +253,7 @@ func TestRunRemovesTempWorkDir(t *testing.T) {
 // seen that the interpreter can (ADR 0029).
 func TestPythonFlag(t *testing.T) {
 	script := func(body string) string {
-		path := filepath.Join(t.TempDir(), "python")
+		path := filepath.Join(t.TempDir(), "interpreter")
 		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -261,7 +262,7 @@ func TestPythonFlag(t *testing.T) {
 	coord, addr, _ := coordinatorAt(t, "")
 	_, _, stop := runWorker(t, config{coordinator: addr, python: script(`test "$*" = "-m mapreduce_reloaded.udf -check"`)})
 	eventually(t, "a registration", func() bool { return len(coord.registered()) == 1 })
-	if got := coord.registered()[0].GetCapabilities().GetJobFileLanguages(); !slices.Equal(got, []string{"go", "python"}) {
+	if got := coord.registered()[0].GetCapabilities().GetJobFileLanguages(); !slices.Equal(got, []string{wire.LanguageGo, wire.LanguagePython}) {
 		t.Errorf("runs job files in %v", got)
 	}
 	if err := stop(); err != nil {

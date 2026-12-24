@@ -276,5 +276,6 @@ write-ahead log, and all unselected directories are preserved.
 | `shared storage data is not a directory` | Run `bin/mr` from the repository root, after `make cluster-up` |
 | `no space left on device` | `rm -r data/out/<old jobs>`; `make clean-output CLEAN_OUTPUTS='completed-directory'`; if that is not enough, `make cluster-clean` (it deletes the output volume), delete `bench/results/*`, then `docker image prune` |
 | A worker logs `disk nearly full; not taking tasks` | Free space as above; the worker resumes by itself |
-| `mr submit` says a job is already running | Wait for it, or `bin/mr list` to find it and `bin/mr cancel <job-id>` to stop it |
+| `mr submit` says another job is still writing to the output | Choose another output directory, wait for that job, or stop it with `bin/mr cancel <job-id>` |
+| A task fails | `bin/mr logs <job-id>` prints the attempts' errors and the last lines their code logged |
 | The status page does not load on the laptop | Reconnect with the `-L 18780:...` forward from step 1 |

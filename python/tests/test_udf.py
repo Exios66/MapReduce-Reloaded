@@ -3,6 +3,7 @@ messages it answers with, given those a worker sends. The two take turns, so
 a test can write down every request in advance."""
 
 import io
+import os
 import struct
 import subprocess
 import sys
@@ -187,7 +188,7 @@ def test_context(capfd):
 
 def test_a_side_output_nobody_writes_to_is_still_created_and_big_ones_do_not_pile_up(monkeypatch):
     monkeypatch.setattr(udf, "FLUSH_BYTES", 10)
-    src = CONTEXT.replace("with_name.write(v)", "with_name.write(v * 8)")
+    src = CONTEXT.replace("with_name.write(v)", "with_name.write(v * 30)")
     src = src.replace(
         "program =", "@reducer\ndef r(ctx, k, vs):\n    ctx.side_output('e')\nprogram ="
     )
@@ -195,12 +196,12 @@ def test_a_side_output_nobody_writes_to_is_still_created_and_big_ones_do_not_pil
         start(src, params={"p": "q"}),
         call(MAP),
         records(keys=[b"0", b"1"], values=[b"x", b"y"], last=True),
-        *[PROCEED] * 2,
+        *[PROCEED] * 4,  # for each record, its side output and then its output
         call(REDUCE),
         records(keys=[b"k"], values=[b""], counts=[1], last=True),
     )
     assert status == 0
-    assert max(sum(len(s.data) for s in r.side_outputs) for r in got) <= 16
+    assert max(sum(len(s.data) for s in r.side_outputs) for r in got) == 30
     assert [(s.name, s.data) for s in got[-1].side_outputs] == [("e", b"")]
 
 
@@ -280,6 +281,68 @@ def test_a_protocol_error_is_not_the_users():
         udf.serve(io.BytesIO(frames([start(WORDS)])[:-1]), io.BytesIO())
     with pytest.raises(udf.ProtocolError):  # the worker is gone in the middle of a call
         host(start(WORDS), call(MAP))
+
+    with pytest.raises(udf.ProtocolError, match="got proceed; want call"):
+        host(start(WORDS), PROCEED)
+    gone = io.BufferedWriter(_ClosedPipe())
+    with pytest.raises(udf.ProtocolError, match="closed the connection"):
+        udf.serve(io.BytesIO(frames([start(WORDS)])), gone)
+    with pytest.raises(BrokenPipeError):  # what it could not send
+        gone.close()
+
+
+class _ClosedPipe(io.RawIOBase):
+    def writable(self):
+        return True
+
+    def write(self, data):
+        raise BrokenPipeError("the reader is gone")
+
+
+def test_a_message_may_hold_no_group():
+    got, status = host(
+        start(WORDS),
+        call(REDUCE),
+        records(),
+        records(keys=[b"a"], values=[b"1", b"2"], counts=[2]),
+        records(last=True),
+    )
+    assert status == 0 and [p for r in got for p in pairs(r)] == [(b"a", b"3")]
+
+
+@pytest.fixture
+def standard_streams(tmp_path):
+    """Returns a function that runs main with data as its standard input, and
+    returns its status and what it wrote to its standard output, as the
+    process would have them."""
+
+    def run(data):
+        (tmp_path / "in").write_bytes(data)
+        saved = os.dup(0), os.dup(1)
+        try:
+            with open(tmp_path / "in", "rb") as i, open(tmp_path / "out", "wb") as o:
+                os.dup2(i.fileno(), 0)
+                os.dup2(o.fileno(), 1)
+                status = udf.main()
+        finally:
+            for fd, old in enumerate(saved):
+                os.dup2(old, fd)
+                os.close(old)
+        return status, (tmp_path / "out").read_bytes()
+
+    return run
+
+
+def test_main(standard_streams, monkeypatch, capfd):
+    monkeypatch.setattr(sys, "argv", ["udf"])
+    job = [start(WORDS), call(MAP), records(keys=[b""], values=[b"a b"], last=True)]
+    status, out = standard_streams(frames(job))
+    assert status == 0 and pairs(replies(out)[-1]) == [(b"a", b"1"), (b"b", b"1")]
+    status, out = standard_streams(frames([call(MAP)]))
+    assert (status, out) == (2, b"")
+    assert "mapreduce_reloaded.udf: got call; want start" in capfd.readouterr().err
+    monkeypatch.setattr(sys, "argv", ["udf", "-check"])
+    assert standard_streams(b"") == (0, b"")
 
 
 def test_as_a_process_user_prints_do_not_reach_the_worker():

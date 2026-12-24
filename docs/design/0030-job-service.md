@@ -1,0 +1,81 @@
+# ADR 0030: Several jobs at once, shared by priority, and a job API over HTTP
+
+Date: 2026-12-24. Status: accepted. Issue: #52.
+
+## Context
+
+The coordinator ran one job at a time and refused another
+([ADR 0028](0028-cancel-and-list-jobs.md) records why the rest was left). #52
+asks for a job service: a queue of jobs with a fair share and priorities, a
+REST API with an OpenAPI description to submit, list, inspect and cancel jobs
+and to fetch their logs and counters, and a Python client. How a job's code
+reaches the workers is [ADR 0029](0029-job-files-in-both-languages.md).
+
+## Decision
+
+**Scheduling**
+
+1. **Every submitted job runs.** There is no limit and no separate queue: a
+   job that no worker has time for is `PENDING`, until its first task starts.
+2. **A free worker goes to the job with the highest priority** that has a task
+   the worker can run (`mr submit -priority N`, default 0). **Among equals it
+   goes to the one with the fewest attempts running**, then to the oldest.
+   That is a fair share of the workers, without weights to set.
+3. **Running tasks are never stopped for another job.** A new job waits at
+   most for the tasks that run now, which are short (§3.5).
+4. **Backup attempts start only once no job has a task left to start** (§3.6),
+   and LATE's cap on them counts all jobs together.
+5. **Two running jobs may not have the same output directory.** The second is
+   refused with `AlreadyExists`.
+6. **The write-ahead log says which rules it was written under**, as before
+   ([ADR 0007](0007-write-ahead-log.md)). Assignments are logged, so a restart
+   repeats them and does not choose again. Either coordinator resumes the
+   other's jobs.
+
+**The API**
+
+1. **`coordinator -api` serves it beside the status page**, under
+   `/api/v1/jobs`. [`proto/openapi.json`](../../proto/openapi.json) describes
+   it, and tests of both coordinators compare their routes with it, and its
+   schemas with the messages. The bodies are the JSON form of the gRPC
+   messages, so the two APIs cannot drift apart. `mr` calls the same methods
+   over gRPC.
+2. **A worker sends the end of an attempt's log with its report**, at most
+   4 KiB of what user code logged. The coordinator keeps up to 256 KiB for a
+   job, in memory only: its own log holds decisions, not users' data. `mr
+   logs JOB` and `/api/v1/jobs/JOB/attempts` show it, with each attempt's
+   error.
+3. **It is off by default, because it has no authentication**, as gRPC has
+   none ([ADR 0018](0018-trust-model.md)). Compose turns it on and publishes
+   it on `127.0.0.1` only.
+4. **A web page cannot use it through a visitor's browser.** Browsers do reach
+   `127.0.0.1`, unlike gRPC. So a request that changes something must have the
+   content type `application/json`, which a page may not send to another site
+   without leave, and the `Host` header must be an address, a name without a
+   dot, or the coordinator's own, which stops DNS rebinding.
+5. **`mapreduce_reloaded.client.Client` is the Python client.** It needs only
+   the standard library and protobuf.
+
+## Consequences
+
+- Two jobs run at once and each gets half of the workers;
+  `test_two_jobs_share_the_cluster` checks that from the attempts of real
+  clusters, in every mix of coordinators and workers.
+- A stream of high-priority jobs can starve one of a lower priority. That is
+  what a priority means here; cancel the job, or submit it with a higher one.
+- A share counts attempts, not time: a job with long tasks gets more CPU than
+  one with short ones.
+- After a restart, `mr logs` shows only what the coordinator has heard since.
+- A coordinator of the version before cannot read a log with two running jobs.
+
+## Alternatives rejected
+
+- **First in, first out.** Simple, and one long job would hold up every short
+  one.
+- **Weighted shares, quotas for each user, and preemption.** There are no
+  users to tell apart without authentication.
+- **gRPC-Gateway, or a separate service in front of the coordinator.** The
+  first generates Go only, and Python would need its own. The second adds a
+  process, and nothing for it to do.
+- **Keeping full logs in shared storage.** The workers' own logs have them. The
+  end of an attempt's is what explains a failure.

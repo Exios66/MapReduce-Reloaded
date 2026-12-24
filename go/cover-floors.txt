@@ -27,6 +27,7 @@ internal/logs 99
 internal/memlimit 91
 internal/partition 99
 internal/promtext 99
+internal/restapi 94
 internal/rpcguard 99
 internal/shuffle 95
 internal/split 93
@@ -34,6 +35,7 @@ internal/statusweb 96
 internal/storage 93
 internal/storage/s3test -  # a test helper
 internal/task 92
+internal/udfhost 90
 internal/wal 85
 internal/wire 93
 internal/worker 94

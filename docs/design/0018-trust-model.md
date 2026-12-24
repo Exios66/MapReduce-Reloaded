@@ -27,6 +27,10 @@ containers and a client on one VM. Under Compose:
 - workers and the coordinator talk over the Compose network, which only the
   containers on it share.
 
+`coordinator -api` also accepts jobs over HTTP at the `-http` address, for
+anyone who can reach it ([ADR 0030](0030-job-service.md)). It is off unless
+asked for, and Compose, which asks, publishes that port on `127.0.0.1` too.
+
 Outside Compose, `coordinator -addr` (`:7070`) and `worker -listen`
 (`:7071`, which serves map output) default to all interfaces. Do not run
 either on a network with callers you do not trust; bind them to a private
@@ -66,9 +70,9 @@ coordinator or a worker:
 ## Consequences
 
 - Anyone who can reach the coordinator's port can run any registered
-  program, or a job file (ADR 0015), on the workers. A job file is
-  interpreted with the whole standard library, `os` and `net` included, and
-  ADR 0015 says the interpreter is not a sandbox; so that caller can read and
+  program, or a job file (ADR 0015, ADR 0029), on the workers. A job file runs
+  with the whole standard library, `os` and `net` included, and neither the Go
+  interpreter nor a Python host is a sandbox; so that caller can read and
   write whatever the worker's user can, and reach whatever the worker can.
   The shuffle port serves any job's map output to whoever asks for it.
 - This is a decision for this project's scope, not a claim that the design

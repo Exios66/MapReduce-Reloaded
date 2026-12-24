@@ -38,11 +38,9 @@ func (h *lines) Handle(ctx context.Context, r slog.Record) error {
 	for _, with := range h.with {
 		t = with(t)
 	}
-	if err := t.Handle(ctx, r); err != nil {
-		return err
-	}
+	err := t.Handle(ctx, r)
 	h.add(r.Time, r.Level, strings.TrimSpace(r.Message+" "+b.String()))
-	return nil
+	return err
 }
 
 func (h *lines) and(with func(slog.Handler) slog.Handler) slog.Handler {

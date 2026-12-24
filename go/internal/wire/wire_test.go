@@ -130,10 +130,10 @@ func (logContext) Input() string        { return "" }
 // worker's, or, with none, only names itself (ADR 0029).
 func TestPythonJobFile(t *testing.T) {
 	m := &pb.JobSpec{
-		Program: "wc.py", ProgramLanguage: "python", ProgramSource: "not checked", UseCombiner: true,
+		Program: "wc.py", ProgramLanguage: LanguagePython, ProgramSource: "not checked", UseCombiner: true,
 		Inputs: []string{"file:///in"}, Output: "file:///out", NumReduceTasks: 1,
 	}
-	for _, hosts := range []udfhost.Hosts{nil, {"python": {"/no/such/python"}}} {
+	for _, hosts := range []udfhost.Hosts{nil, {LanguagePython: {"/no/such/interpreter"}}} {
 		spec, err := JobSpec(m, hosts)
 		if err != nil {
 			t.Fatal(err)
