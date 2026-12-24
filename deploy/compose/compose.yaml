@@ -50,10 +50,10 @@ services:
     build:
       context: ../../go
       dockerfile: ../deploy/docker/Dockerfile
-    command: [coordinator, -addr, ":7070", -http, ":8080", -data-dir, /out/wal]
+    command: [coordinator, -addr, ":7070", -http, ":8080", -api, -data-dir, /out/wal]
     ports:
       - "127.0.0.1:18770:7070"
-      - "127.0.0.1:18780:8080" # status page and /metrics
+      - "127.0.0.1:18780:8080" # status page, /metrics and the job API (ADR 0030)
     mem_limit: 256m
 
   worker:

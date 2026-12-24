@@ -311,6 +311,18 @@ def test_get_job_attempts(submit):
     assert code(get, req) == grpc.StatusCode.UNAVAILABLE
 
 
+def test_get_job_attempts_of_an_ended_job(submit):
+    """An attempt that was running when its job ended is not running any
+    more: it was abandoned when the job ended."""
+    c = Coordinator(Server())
+    w = c.register()
+    job = submit(c)
+    c.next(w)
+    st = cancel(c, job)
+    (a,) = attempts(c, job)
+    assert (a.outcome, a.ended_at) == ("abandoned", st.finished_at)
+
+
 def test_attempt_logs_are_bounded(submit):
     """A job keeps its most recent logs, up to MAX_JOB_LOGS bytes."""
     s = Server()

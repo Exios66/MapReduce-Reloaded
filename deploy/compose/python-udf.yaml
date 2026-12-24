@@ -1,0 +1,16 @@
+# Override for Python job files on Go workers (#38, ADR 0029): the usual four
+# Go workers, in an image that also has Python and the mapreduce_reloaded
+# package. Each task of such a job runs its functions in a Python process
+# beside the worker, within the worker's memory and CPU limits.
+# docker compose -p mapreduce -f compose.yaml -f python-udf.yaml up -d --build
+# bin/mr submit -wait examples/wordcount.py /out/count '/corpus/*.txt'
+services:
+  worker:
+    image: mapreduce-reloaded-python
+    build:
+      context: ../../python
+      additional_contexts:
+        go: ../../go
+      dockerfile: ../deploy/docker/python-worker.Dockerfile
+    entrypoint: [worker]
+    command: [-coordinator, "coordinator:7070", -http, ":8081", -min-free-mib, "2048", -python, python]

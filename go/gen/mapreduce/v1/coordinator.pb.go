@@ -1772,7 +1772,8 @@ type JobAttempt struct {
 	// It started while another attempt of the task was running (§3.6).
 	Backup bool `protobuf:"varint,7,opt,name=backup,proto3" json:"backup,omitempty"`
 	// Empty while it runs, then "completed", "failed", "superseded" (another
-	// attempt completed the task first) or "lost" (its worker was lost).
+	// attempt completed the task first), "lost" (its worker was lost) or
+	// "abandoned" (it was running when the job ended).
 	Outcome string `protobuf:"bytes,8,opt,name=outcome,proto3" json:"outcome,omitempty"`
 	// Why it failed, if it did.
 	Error string `protobuf:"bytes,9,opt,name=error,proto3" json:"error,omitempty"`

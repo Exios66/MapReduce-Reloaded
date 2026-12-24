@@ -1,6 +1,7 @@
 # Override for a mixed cluster (ADR 0027): two Go and two Python workers, in
-# the memory and CPUs of the usual four Go ones. Jobs submitted as a Go job
-# file, or over s3:// names, run on the Go workers only.
+# the memory and CPUs of the usual four Go ones. The Python workers run Go job
+# files too (ADR 0029); Python job files, and jobs over s3:// names, run on one
+# kind only. Add -f python-udf.yaml for Python job files on the Go workers.
 # docker compose -p mapreduce -f compose.yaml -f python-workers.yaml up -d --build
 services:
   worker:
@@ -11,8 +12,10 @@ services:
     image: mapreduce-reloaded-python
     build:
       context: ../../python
+      additional_contexts:
+        go: ../../go
       dockerfile: ../deploy/docker/python-worker.Dockerfile
-    command: [-coordinator, "coordinator:7070", -http, ":8081", -min-free-mib, "2048"]
+    command: [-coordinator, "coordinator:7070", -http, ":8081", -min-free-mib, "2048", -mr, mr]
     mem_limit: 768m
     cpus: 1
     deploy:

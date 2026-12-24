@@ -90,6 +90,9 @@ func (s *Server) GetJobAttempts(_ context.Context, req *pb.GetJobAttemptsRequest
 	}
 	resp := &pb.GetJobAttemptsResponse{}
 	for _, a := range j.attempts {
+		if a.Ended.IsZero() && j.ended { // its job ended without hearing from it
+			a.Ended, a.Outcome = j.finished, "abandoned"
+		}
 		resp.Attempts = append(resp.Attempts, &pb.JobAttempt{
 			Kind: a.Kind, Index: a.Index, Attempt: a.Attempt, WorkerId: a.Worker,
 			StartedAt: timestamp(a.Started), EndedAt: timestamp(a.Ended), Backup: a.Backup,

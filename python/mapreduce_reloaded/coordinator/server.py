@@ -1178,6 +1178,8 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
                 raise RpcError(grpc.StatusCode.NOT_FOUND, f'unknown job "{request.job_id}"')
             resp = coordinator_pb2.GetJobAttemptsResponse()
             for a in j.attempts:
+                if a.ended is None and j.ended:  # its job ended without hearing from it
+                    a = a._replace(ended=j.finished, outcome="abandoned")
                 r = resp.attempts.add(
                     kind=a.kind,
                     index=a.index,

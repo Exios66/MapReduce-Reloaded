@@ -691,7 +691,7 @@
             "type": "boolean"
           },
           "outcome": {
-            "description": "Empty while it runs, then \"completed\", \"failed\", \"superseded\" (another attempt completed the task first) or \"lost\" (its worker was lost).",
+            "description": "Empty while it runs, then \"completed\", \"failed\", \"superseded\" (another attempt completed the task first), \"lost\" (its worker was lost) or \"abandoned\" (it was running when the job ended).",
             "type": "string"
           },
           "error": {

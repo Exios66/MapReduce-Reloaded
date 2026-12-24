@@ -331,7 +331,8 @@ message JobAttempt {
   // It started while another attempt of the task was running (§3.6).
   bool backup = 7;
   // Empty while it runs, then "completed", "failed", "superseded" (another
-  // attempt completed the task first) or "lost" (its worker was lost).
+  // attempt completed the task first), "lost" (its worker was lost) or
+  // "abandoned" (it was running when the job ended).
   string outcome = 8;
   // Why it failed, if it did.
   string error = 9;

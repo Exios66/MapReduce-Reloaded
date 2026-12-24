@@ -384,6 +384,26 @@ func TestGetJobAttempts(t *testing.T) {
 	assertCode(t, err, codes.Unavailable)
 }
 
+// An attempt that was running when its job ended is not running any more: it
+// was abandoned when the job ended.
+func TestGetJobAttemptsOfAnEndedJob(t *testing.T) {
+	s := NewServer(Config{})
+	w := register(t, s)
+	job := submitMaps(t, s, 1, nil)
+	next(t, s, w)
+	c, err := s.CancelJob(ctx, &pb.CancelJobRequest{JobId: job})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := s.GetJobAttempts(ctx, &pb.GetJobAttemptsRequest{JobId: job})
+	if err != nil || len(resp.GetAttempts()) != 1 {
+		t.Fatalf("got %v, %v; want 1 attempt", resp, err)
+	}
+	if a := resp.GetAttempts()[0]; a.GetOutcome() != "abandoned" || !proto.Equal(a.GetEndedAt(), c.GetStatus().GetFinishedAt()) {
+		t.Errorf("got %v; want it abandoned at %v", a, c.GetStatus().GetFinishedAt())
+	}
+}
+
 // A job keeps its most recent logs, up to maxJobLogs bytes.
 func TestAttemptLogsAreBounded(t *testing.T) {
 	j := &job{}
