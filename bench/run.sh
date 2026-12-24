@@ -153,9 +153,9 @@ def cpu():
     return platform.processor()
 
 
-# The first line is the job's id and state, each other a name and value.
+# The first line is the job's id and state, each other a name, a tab and a value.
 with open(sys.argv[1]) as f:
-    lines = [line.split() for line in f if line.strip()]
+    lines = [line.rstrip("\n").split("\t", 1) for line in f if line.strip()]
 # mr prints nothing if it could not reach the coordinator.
 job = {"id": lines[0][0], "state": lines[0][1]} if lines else {}
 job.update((name, number(value)) for name, value in lines[1:])
