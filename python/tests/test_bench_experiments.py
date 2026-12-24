@@ -1404,7 +1404,7 @@ input() { note "input|$1"; echo "/out/exp-input-$1-1024.txt"; }
 drop_cache() { note "drop|$*"; }
 in_volume() {
     case $3 in
-    *exp-input-\**)
+    *exp-input-\\**)
         note "volume:list"
         printf '%s\n' /out/exp-input-distsort-1024.txt /out/exp-input-grep-1024.txt \
             /out/exp-input-wordcount-1024-book.txt /out/exp-input-wordcount-1024.txt
