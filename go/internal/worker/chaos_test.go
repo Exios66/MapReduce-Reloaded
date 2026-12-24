@@ -80,19 +80,21 @@ func pick(rng *rand.Rand, m map[int]func()) int {
 // gate holds up a worker's RPCs while it is frozen, as if the worker's
 // process had been stopped: its heartbeats, task requests and reports, and
 // the fetches it serves. Calls already under way carry on.
-// While fail is positive, each RequestTask fails with Internal, as from a
-// coordinator handler that panicked, and decrements it.
+// While fail is positive, each RequestTask fails, and decrements it: with
+// Canceled if canceled is set, as from a coordinator that is stopping, or
+// else with Internal, as from a coordinator handler that panicked.
 // While dup is set, each ReportTask and Heartbeat is sent twice, as by a
 // client that retries a call whose reply was lost. While cut is positive,
 // each fetch the worker serves breaks halfway through its first message,
 // and decrements it; cuts counts the fetches broken.
 type gate struct {
-	mu   sync.RWMutex
-	fail atomic.Int32
-	lost atomic.Int32 // ReportTask replies to replace with NotFound
-	dup  atomic.Bool
-	cut  atomic.Int32
-	cuts atomic.Int32
+	mu       sync.RWMutex
+	fail     atomic.Int32
+	canceled atomic.Bool
+	lost     atomic.Int32 // ReportTask replies to replace with NotFound
+	dup      atomic.Bool
+	cut      atomic.Int32
+	cuts     atomic.Int32
 }
 
 func (g *gate) freeze() { g.mu.Lock() }
@@ -106,6 +108,9 @@ func (g *gate) pass() {
 func (g *gate) unary(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 	g.pass()
 	if strings.HasSuffix(method, "/RequestTask") && g.fail.Add(-1) >= 0 {
+		if g.canceled.Load() {
+			return status.Error(codes.Canceled, "CANCELLED")
+		}
 		return status.Error(codes.Internal, "panic in a handler")
 	}
 	err := invoker(ctx, method, req, reply, cc, opts...)

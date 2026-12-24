@@ -721,12 +721,18 @@ func TestClusterSurvivesReportForUnknownJob(t *testing.T) {
 	}
 }
 
-func TestClusterReregistersAfterInternal(t *testing.T) {
+func TestClusterReregistersAfterInternal(t *testing.T) { testReregisters(t, false) }
+
+// A Python coordinator that stops cancels the calls in progress.
+func TestClusterReregistersAfterCanceled(t *testing.T) { testReregisters(t, true) }
+
+func testReregisters(t *testing.T, canceled bool) {
 	// A 5 s timeout, so that a heartbeat delayed on a loaded runner does not
 	// make the coordinator forget the worker and cost it a third registration.
 	c := newCluster(t, func(cfg *coordinator.Config) { cfg.WorkerTimeout = 5 * time.Second })
 	job := c.submit("wordcount")
 	c.addWorker()
+	c.gates[0].canceled.Store(canceled)
 	c.gates[0].fail.Store(1)
 	c.wait(job)
 	assertGolden(t, c.output())

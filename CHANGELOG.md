@@ -519,6 +519,9 @@ cut a release.
 
 - Client: `mr submit -wait` goes on waiting while the coordinator restarts,
   instead of ending with a connection error while the job survives (#379).
+- Workers: a Go worker no longer exits when a Python coordinator cancels its
+  call while stopping. It registers again, as after any other lost
+  connection (#379).
 - Workers: a reducer that finds map output damaged, or missing from shared
   storage, says so, and that map task runs again. Before, every retry read the
   same bad file until the job failed (#379).

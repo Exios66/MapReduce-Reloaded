@@ -557,10 +557,11 @@ def map_task(**change):
     )
 
 
-@pytest.mark.parametrize("code", ["UNAVAILABLE", "INTERNAL", "NOT_FOUND"])
+@pytest.mark.parametrize("code", ["UNAVAILABLE", "CANCELLED", "INTERNAL", "NOT_FOUND"])
 def test_registers_again(scripted, code):
     """A worker whose coordinator restarts, panics or forgets it registers
-    again instead of exiting."""
+    again instead of exiting. A Python coordinator that stops may cancel the
+    calls in progress."""
     got = scripted(Scripted(coordinator_pb2.RequestTaskResponse(), grpc.StatusCode[code]))
     assert got.registered == 2
 

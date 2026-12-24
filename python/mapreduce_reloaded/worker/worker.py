@@ -54,6 +54,11 @@ _LOST = frozenset(
     ]
 )
 
+# The errors of a coordinator that is stopping, away, or broken for one call.
+_REGISTER_AGAIN = frozenset(
+    [grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.CANCELLED, grpc.StatusCode.INTERNAL]
+)
+
 
 def capabilities(programs: Mapping[str, Program]) -> types_pb2.WorkerCapabilities:
     """Says what a worker with programs can run, for WorkerInfo (ADR 0027): no
@@ -121,8 +126,8 @@ class Worker:
         """Registers and runs tasks until the coordinator says to shut down or
         scope is cancelled, and raises the error of an RPC that failed. If the
         coordinator forgets the worker, cannot be reached, as while it
-        restarts, or fails a call with INTERNAL, as when a handler raises, the
-        worker registers again under a new ID."""
+        restarts, cancels a call, as when it stops, or fails one with INTERNAL,
+        as when a handler raises, the worker registers again under a new ID."""
         self._clients = Clients()
         try:
             while not scope.cancelled:
@@ -133,7 +138,7 @@ class Worker:
                 except Forgotten as e:
                     _log.warning("registering again: %s", e)
                 except grpc.RpcError as e:
-                    if e.code() not in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.INTERNAL):
+                    if e.code() not in _REGISTER_AGAIN:
                         raise
                     # Registering waits for the coordinator, but it may fail
                     # again at once.

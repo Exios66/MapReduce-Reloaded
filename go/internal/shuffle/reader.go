@@ -104,9 +104,11 @@ func (r *Reader) retry(err error) error {
 	}
 }
 
+// transient reports whether another try may work. Canceled is the server's,
+// as from a worker that is stopping: retry sees to the reader's own.
 func transient(err error) bool {
 	switch status.Code(err) {
-	case codes.Unavailable, codes.ResourceExhausted, codes.Aborted, codes.DeadlineExceeded:
+	case codes.Unavailable, codes.Canceled, codes.ResourceExhausted, codes.Aborted, codes.DeadlineExceeded:
 		return true
 	}
 	return false

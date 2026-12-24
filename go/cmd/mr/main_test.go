@@ -580,6 +580,36 @@ func TestSubmitAndStatus(t *testing.T) {
 	}
 }
 
+// stopping answers GetJobStatus as a coordinator that is stopping does, with
+// one error of each code, and then with a job that succeeded.
+type stopping struct {
+	pb.CoordinatorServiceClient
+	codes []codes.Code
+}
+
+func (s *stopping) GetJobStatus(context.Context, *pb.GetJobStatusRequest, ...grpc.CallOption) (*pb.GetJobStatusResponse, error) {
+	if len(s.codes) == 0 {
+		return &pb.GetJobStatusResponse{State: pb.JobState_JOB_STATE_SUCCEEDED}, nil
+	}
+	c := s.codes[0]
+	s.codes = s.codes[1:]
+	return nil, status.Error(c, "stopping")
+}
+
+// A Python coordinator that stops cancels the calls in progress, which
+// submit -wait outlasts too.
+func TestPollStatusOutlastsAStoppingCoordinator(t *testing.T) {
+	c := &stopping{codes: []codes.Code{codes.Canceled, codes.Unavailable}}
+	st, err := pollStatus(t.Context(), c, "job-1", io.Discard)
+	if err != nil || st.GetState() != pb.JobState_JOB_STATE_SUCCEEDED {
+		t.Fatalf("got %v, %v; want the job's status", st, err)
+	}
+	c.codes = []codes.Code{codes.NotFound}
+	if _, err := pollStatus(t.Context(), c, "job-1", io.Discard); status.Code(err) != codes.NotFound {
+		t.Fatalf("got %v, want NotFound", err)
+	}
+}
+
 // submit -wait keeps waiting while the coordinator restarts: with its log the
 // coordinator resumes the job, so the client must not give up on it (ADR
 // 0007).

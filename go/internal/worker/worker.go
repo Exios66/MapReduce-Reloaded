@@ -21,6 +21,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -96,15 +97,16 @@ var errShutdown = errors.New("the coordinator is shutting down")
 
 // Run registers and runs tasks until the coordinator says to shut down, or
 // ctx is done, or an RPC fails. If the coordinator forgets the worker,
-// cannot be reached, as while it restarts, or fails a call with Internal,
-// as when a handler panics, the worker registers again under a new ID.
+// cannot be reached, as while it restarts, cancels a call, as when it stops,
+// or fails one with Internal, as when a handler panics, the worker registers
+// again under a new ID.
 func (w *Worker) Run(ctx context.Context) (err error) {
 	defer func() { err = errors.Join(err, w.shuffle.Close()) }()
 	for {
 		err = w.session(ctx)
 		switch {
 		case errors.Is(err, errForgotten):
-		case status.Code(err) == codes.Unavailable, status.Code(err) == codes.Internal:
+		case slices.Contains([]codes.Code{codes.Unavailable, codes.Canceled, codes.Internal}, status.Code(err)):
 			select { // registering waits for the coordinator, but it may fail again at once
 			case <-ctx.Done():
 				return ctx.Err()

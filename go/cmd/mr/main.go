@@ -371,13 +371,13 @@ func submit(args []string, stdout, stderr io.Writer) error {
 }
 
 // pollStatus returns the status of job, waiting for the coordinator while it
-// cannot be reached: one with a log resumes its jobs when it restarts (ADR
-// 0007), and one without answers that it does not know the job. It says on
-// stderr, once, that it is waiting.
+// cannot be reached or is stopping: one with a log resumes its jobs when it
+// restarts (ADR 0007), and one without answers that it does not know the job.
+// It says on stderr, once, that it is waiting.
 func pollStatus(ctx context.Context, client pb.CoordinatorServiceClient, job string, stderr io.Writer) (*pb.GetJobStatusResponse, error) {
 	for waiting := false; ; time.Sleep(pollInterval) {
 		st, err := client.GetJobStatus(ctx, &pb.GetJobStatusRequest{JobId: job})
-		if status.Code(err) != codes.Unavailable {
+		if c := status.Code(err); c != codes.Unavailable && (c != codes.Canceled || ctx.Err() != nil) {
 			return st, err
 		}
 		if !waiting {
