@@ -30,14 +30,13 @@ def must_run():
 
 @pytest.fixture(scope="module")
 def bin_dir(tmp_path_factory):
-    """Builds the Go worker and mr commands once, or skips, or fails with
-    MR_REQUIRE_GO."""
+    """Builds the Go commands once, or skips, or fails with MR_REQUIRE_GO."""
     give_up = must_run()
     if shutil.which("go") is None:
         give_up("go is not installed")
     out = tmp_path_factory.mktemp("bin")
     build = subprocess.run(
-        ["go", "build", "-o", str(out), "./cmd/worker", "./cmd/mr"],
+        ["go", "build", "-o", str(out), "./cmd/coordinator", "./cmd/worker", "./cmd/mr"],
         cwd=ROOT / "go",
         capture_output=True,
         text=True,
@@ -81,10 +80,13 @@ def free_port():
 
 
 class Cluster:
-    """A Python coordinator and Go workers on free localhost ports."""
+    """A coordinator and workers on free localhost ports, each "go" or
+    "python"."""
 
-    def __init__(self, bin_dir, tmp, workers, wal, procs):
-        """Starts the coordinator and workers on free localhost ports."""
+    def __init__(self, bin_dir, tmp, workers, wal, procs, coordinator="python"):
+        """Starts the coordinator, then the workers: a number of Go ones, or a
+        list of kinds."""
+        self.kind = coordinator
         self.bin, self.procs = bin_dir, procs
         self.addr, self.tmp = free_port(), tmp / "workers"
         self.tmp.mkdir()
@@ -93,11 +95,17 @@ class Cluster:
         self.data_dir = str(tmp / "wal") if wal else ""
         self.start_coordinator()
         self.workers = []
-        for i in range(workers):
+        for i, kind in enumerate(["go"] * workers if isinstance(workers, int) else workers):
             port = free_port()
-            args = [str(bin_dir / "worker"), "-coordinator", self.addr, "-listen", port]
+            args = [*self._command("worker", kind), "-coordinator", self.addr, "-listen", port]
             args += ["-advertise", port, "-min-free-mib", "1"]
             self.workers.append(self._start(f"worker {i}", args, {"TMPDIR": str(self.tmp)}))
+
+    def _command(self, name, kind):
+        """The arguments that run the Go or Python command called name."""
+        if kind == "go":
+            return [str(self.bin / name)]
+        return [sys.executable, "-m", f"mapreduce_reloaded.{name}"]
 
     def _start(self, name, args, env=None):
         """Starts one command and keeps it for teardown."""
@@ -107,8 +115,7 @@ class Cluster:
 
     def start_coordinator(self):
         """Starts the coordinator and waits for its port."""
-        args = [sys.executable, "-m", "mapreduce_reloaded.coordinator", "-addr", self.addr]
-        args += ["-http", ""]
+        args = [*self._command("coordinator", self.kind), "-addr", self.addr, "-http", ""]
         if self.data_dir:
             args += ["-data-dir", self.data_dir]
         self.coord = self._start("coordinator", args)
@@ -209,7 +216,7 @@ def cluster(bin_dir, tmp_path):
     logs/ directory, which pytest keeps for its last three runs, and
     printed at teardown, which pytest shows with -rP or -s."""
     procs = []
-    yield lambda workers, wal=False: Cluster(bin_dir, tmp_path, workers, wal, procs)
+    yield lambda workers, wal=False, **kw: Cluster(bin_dir, tmp_path, workers, wal, procs, **kw)
     for p in procs:
         if p.p.poll() is None:
             p.p.kill()
@@ -398,3 +405,35 @@ def test_bad_records_are_skipped(cluster, tmp_path):
     status = dict(line.split("\t", 1) for line in report.splitlines() if "\t" in line)
     assert "SUCCEEDED" in report
     assert status["skipped.records"] == "1", status
+
+
+def test_cancel(cluster, tmp_path):
+    """mr cancel ends a running job and removes its temporary files, mr list
+    shows it, and the next job runs (ADR 0028)."""
+    job_file = tmp_path / "slow.go"
+    job_file.write_text(SLOW_JOB)
+    c = cluster(1)
+    corpus = str(ROOT / "testdata/corpus") + "/*.txt"
+    job = c.submit("-m", "4", "-r", "4", str(job_file), str(tmp_path / "slow"), corpus)
+    assert "CANCELLED" in c.mr("cancel", "-coordinator", c.addr, job)
+    assert not (tmp_path / "slow" / "_temporary").exists()
+    st = c.wait(c.submit("-m", "4", "-r", "4", "wordcount", str(tmp_path / "out"), corpus), 30)
+    assert st["state"] == "SUCCEEDED", st
+    assert parts(tmp_path / "out") == parts(ROOT / "testdata/corpus/expected")
+    listed = c.mr("list", "-coordinator", c.addr)
+    assert "CANCELLED" in listed and "SUCCEEDED" in listed
+
+
+def test_storage_shuffle_worker_killed(cluster, bin_dir, tmp_path):
+    """With -shuffle storage a killed worker's finished map tasks stay
+    finished: its map output is not lost with it (ADR 0026)."""
+    input = big_input(tmp_path)
+    want = reference(bin_dir, tmp_path, input)
+    c = cluster(3)
+    out = tmp_path / "out"
+    job = c.submit("-shuffle", "storage", "-m", "12", "-r", "4", "wordcount", str(out), input)
+    c.wait(job, 30, lambda st: st.get("map", "").startswith("12/") or st["state"] == "REDUCING")
+    c.workers[0].stop(signal.SIGKILL, 5)
+    st = c.wait(job, 45)
+    assert st["state"] == "SUCCEEDED" and st["map"].startswith("12/12"), st
+    assert parts(out) == want
