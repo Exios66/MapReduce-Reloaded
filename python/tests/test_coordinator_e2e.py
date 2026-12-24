@@ -83,13 +83,17 @@ class Cluster:
     """A coordinator and workers on free localhost ports, each "go" or
     "python"."""
 
-    def __init__(self, bin_dir, tmp, workers, wal, procs, coordinator="python", hosts=False):
+    def __init__(
+        self, bin_dir, tmp, workers, wal, procs, coordinator="python", hosts=False, api=False
+    ):
         """Starts the coordinator, then the workers: a number of Go ones, or a
         list of kinds. With hosts each runs the other language's job files
-        too (ADR 0029)."""
+        too (ADR 0029). With api the coordinator serves the job API (ADR 0030)
+        at self.http."""
         self.kind = coordinator
         self.bin, self.procs = bin_dir, procs
         self.addr, self.tmp = free_port(), tmp / "workers"
+        self.http = free_port() if api else ""
         self.tmp.mkdir()
         self.logs = tmp / "logs"
         self.logs.mkdir()
@@ -120,7 +124,9 @@ class Cluster:
 
     def start_coordinator(self):
         """Starts the coordinator and waits for its port."""
-        args = [*self._command("coordinator", self.kind), "-addr", self.addr, "-http", ""]
+        args = [*self._command("coordinator", self.kind), "-addr", self.addr, "-http", self.http]
+        if self.http:
+            args.append("-api")
         if self.data_dir:
             args += ["-data-dir", self.data_dir]
         self.coord = self._start("coordinator", args)

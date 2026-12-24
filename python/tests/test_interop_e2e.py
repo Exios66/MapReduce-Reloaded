@@ -9,6 +9,7 @@ import signal
 from pathlib import Path
 
 import pytest
+from google.protobuf.timestamp_pb2 import Timestamp
 from test_coordinator_e2e import (  # noqa: F401 - bin_dir and cluster are fixtures
     BAD_JOB,
     ROOT,
@@ -18,6 +19,9 @@ from test_coordinator_e2e import (  # noqa: F401 - bin_dir and cluster are fixtu
     parts,
     pytestmark,
 )
+
+from mapreduce_reloaded.client import Client
+from mapreduce_reloaded.gen.mapreduce.v1 import types_pb2
 
 CORPUS = str(ROOT / "testdata/corpus") + "/*.txt"
 COORDINATORS = pytest.mark.parametrize("coordinator", ["go", "python"])
@@ -160,3 +164,82 @@ def test_coordinator_recovers_the_others_log(cluster, bin_dir, tmp_path, coordin
     st = c.wait(job, 45)
     assert st["state"] == "SUCCEEDED", st
     assert parts(out) == parts(tmp_path / "ref")
+
+
+def two_jobs(c, jobs, tmp_path):
+    """Submits a word count and an inverted index of the same input while the
+    workers are stopped, one with mr and one, a job file, over HTTP. Returns
+    the output directory of each by its ID."""
+    text = b"".join(p.read_bytes() for p in sorted((ROOT / "testdata/corpus").glob("*.txt")))
+    words = tmp_path / "words.txt"
+    words.write_bytes(text * 2)
+    outs = [tmp_path / "count", tmp_path / "index"]
+    c.signal_workers(signal.SIGSTOP)
+    first = c.submit("-m", "12", "-r", "3", "wordcount", str(outs[0]), str(words))
+    index = JOB_FILES["invertedindex", "python"]
+    second = jobs.submit(index, words, outs[1], num_map_tasks=12, num_reduce_tasks=3)
+    for name, program in (("ref-count", "wordcount"), ("ref-index", "invertedindex")):
+        c.mr("run", "-local", "-m", "12", "-r", "3", program, str(tmp_path / name), str(words))
+    return {first: outs[0], second: outs[1]}
+
+
+def check_two_jobs(jobs, outs, tmp_path):
+    """Waits for both jobs of two_jobs and checks their outputs."""
+    for job, ref in zip(outs, ("ref-count", "ref-index"), strict=True):
+        jobs.wait(job, timeout=60, poll=0.05)
+        assert parts(outs[job]) == parts(tmp_path / ref), ref
+
+
+def nanos(t: Timestamp) -> int:
+    return t.ToNanoseconds()
+
+
+@COORDINATORS
+@pytest.mark.parametrize("workers", WORKERS)
+def test_two_jobs_share_the_cluster(cluster, bin_dir, tmp_path, coordinator, workers):  # noqa: F811
+    """Two concurrent jobs both give the right output, and the cluster is
+    shared fairly (#52): while both have map tasks to start, a free worker
+    goes to the one with the fewest attempts running."""
+    c = cluster(WORKERS[workers] * 2, coordinator=coordinator, hosts=True, api=True)
+    jobs = Client(f"http://{c.http}")
+    outs = two_jobs(c, jobs, tmp_path)
+    c.signal_workers(signal.SIGCONT)
+    check_two_jobs(jobs, outs, tmp_path)
+    assert [(s.status.job_id, s.program) for s in jobs.jobs()] == list(
+        zip(outs, ("wordcount", "invertedindex.py"), strict=True)
+    )
+
+    maps = {
+        job: [a for a in jobs.attempts(job) if a.kind == types_pb2.TASK_KIND_MAP] for job in outs
+    }
+    both = max(nanos(jobs.status(job).submitted_at) for job in outs)
+    checked = 0
+    for job, other in (tuple(outs), tuple(reversed(outs))):
+        # A backup starts once neither job has a task left to start (§3.6).
+        last = max(nanos(a.started_at) for a in maps[other] if not a.backup)
+        for a in maps[job]:
+            at = nanos(a.started_at)
+            if not both < at < last:
+                continue
+            running = {
+                j: sum(nanos(b.started_at) < at < nanos(b.ended_at) for b in maps[j]) for j in outs
+            }
+            assert running[job] <= running[other], (job, a, running)
+            checked += 1
+    assert checked >= 8, "the jobs hardly ran at the same time"
+
+
+@COORDINATORS
+def test_two_jobs_outlive_their_coordinator(cluster, bin_dir, tmp_path, coordinator):  # noqa: F811
+    """Two running jobs both finish on the other kind of coordinator, from
+    the first one's log (ADR 0007)."""
+    c = cluster(["go", "python"], wal=True, coordinator=coordinator, hosts=True, api=True)
+    jobs = Client(f"http://{c.http}")
+    outs = two_jobs(c, jobs, tmp_path)
+    c.signal_workers(signal.SIGCONT)
+    for job in outs:
+        c.wait(job, 30, lambda st: not st.get("map", "0/").startswith("0/"))
+    c.coord.stop(signal.SIGKILL, 5)
+    c.kind = {"go": "python", "python": "go"}[coordinator]
+    c.start_coordinator()
+    check_two_jobs(jobs, outs, tmp_path)
