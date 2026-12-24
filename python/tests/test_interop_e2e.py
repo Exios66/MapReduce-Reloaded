@@ -85,3 +85,22 @@ def test_job_files_go_to_go_workers(cluster, bin_dir, tmp_path, coordinator):  #
     st = c.wait(c.submit("-m", "4", "-r", "2", str(job_file), str(out), CORPUS), 40)
     assert st["state"] == "SUCCEEDED" and st["skipped.records"] == "1", st
     assert ran(c, "map")[0] == ran(c, "reduce")[0] == 0
+
+
+@COORDINATORS
+def test_coordinator_recovers_the_others_log(cluster, bin_dir, tmp_path, coordinator):  # noqa: F811
+    """A coordinator killed mid-job and replaced by the other kind, on the
+    same -data-dir, finishes the job from the first one's log (ADR 0007)."""
+    text = b"".join(p.read_bytes() for p in sorted((ROOT / "testdata/corpus").glob("*.txt")))
+    (tmp_path / "words.txt").write_bytes(text * 8)
+    input = str(tmp_path / "words.txt")
+    mr(bin_dir, "run", "-local", "-m", "12", "-r", "4", "wordcount", str(tmp_path / "ref"), input)
+    c = cluster(["go", "python"], wal=True, coordinator=coordinator)
+    job, out = c.mid_map(tmp_path, input)
+    c.coord.stop(signal.SIGKILL, 5)
+    c.kind = {"go": "python", "python": "go"}[coordinator]
+    c.start_coordinator()
+    c.signal_workers(signal.SIGCONT)
+    st = c.wait(job, 45)
+    assert st["state"] == "SUCCEEDED", st
+    assert parts(out) == parts(tmp_path / "ref")

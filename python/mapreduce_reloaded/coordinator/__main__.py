@@ -4,7 +4,7 @@ go/cmd/coordinator, with the same flags:
     python -m mapreduce_reloaded.coordinator [-addr :7070] [-http :8080]
         [-data-dir dir] [-backups=false] [-speculation paper|late|off]
         [-keep-jobs n] [-max-task-failures n]
-        [-log-format text|json]
+        [-log-format text|json] [-log-level debug|info|warn|error]
 
 It runs until interrupted or terminated, then tells workers to exit. With
 -data-dir it logs every decision there, and a restarted coordinator resumes
@@ -38,7 +38,7 @@ from mapreduce_reloaded.coordinator.server import (
     valid_speculation,
 )
 from mapreduce_reloaded.coordinator.tasktable import SKIP_AFTER
-from mapreduce_reloaded.logs import FORMATS, setup_logs
+from mapreduce_reloaded.logs import FORMATS, LEVELS, setup_logs
 from mapreduce_reloaded.net import grpc_address, http_address
 
 log = logging.getLogger("mapreduce_reloaded.coordinator")
@@ -60,6 +60,7 @@ class Options:
     max_task_failures: int = 8
     log_format: str = "text"
     speculation: str = ""
+    log_level: str = "info"
 
 
 def _bool(v: str) -> bool:
@@ -124,6 +125,12 @@ def parse(args: list[str]) -> Options:
     p.add_argument(
         "-log-format", "--log-format", default=d.log_format, help="log format: text or json"
     )
+    p.add_argument(
+        "-log-level",
+        "--log-level",
+        default=d.log_level,
+        help="lowest level to log: debug, info, warn or error",
+    )
     a = p.parse_args(args)
     o = Options(
         a.addr,
@@ -134,6 +141,7 @@ def parse(args: list[str]) -> Options:
         a.max_task_failures,
         a.log_format,
         a.speculation,
+        a.log_level,
     )
     if not valid_speculation(o.speculation):
         p.error(f'-speculation is "{o.speculation}"; it must be paper, late or off')
@@ -149,6 +157,8 @@ def parse(args: list[str]) -> Options:
         )
     if o.log_format not in FORMATS:
         p.error(f"log format {o.log_format!r} is not text or json")
+    if o.log_level not in LEVELS:
+        p.error(f"log level {o.log_level!r} is not debug, info, warn or error")
     return o
 
 
@@ -250,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
     with status 2 for bad flags or 0 for help. Raises ValueError outside the
     main thread. Leaves logging and signal handlers installed."""
     o = parse(sys.argv[1:] if argv is None else argv)
-    setup_logs(o.log_format)
+    setup_logs(o.log_format, level=o.log_level)
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())

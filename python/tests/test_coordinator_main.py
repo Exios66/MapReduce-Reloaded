@@ -32,9 +32,9 @@ def test_parse_defaults():
 def test_parse_flags():
     o = cmd.parse(
         ["-addr", ":1", "--http=", "-data-dir", "d", "-backups=false", "-keep-jobs", "0"]
-        + ["-max-task-failures", "0", "-log-format", "json"]
+        + ["-max-task-failures", "0", "-log-format", "json", "-log-level", "warn"]
     )
-    assert o == cmd.Options(":1", "", "d", False, 0, 0, "json")
+    assert o == cmd.Options(":1", "", "d", False, 0, 0, "json", log_level="warn")
     cfg = cmd.config(o)
     assert not cfg.backups and cfg.keep_jobs == 0
     assert cmd.parse(["-backups"]).backups and cmd.parse(["-backups=T"]).backups
@@ -75,6 +75,7 @@ def test_parse_speculation(args, want):
             "-backups=false conflicts with -speculation=paper",
         ),
         (["-log-format", "xml"], 2, "log format 'xml'"),
+        (["-log-level", "loud"], 2, "log level 'loud'"),
         (["-backups=maybe"], 2, "invalid boolean value 'maybe'"),
         (["-h"], 0, ""),
     ],

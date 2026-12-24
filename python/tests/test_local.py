@@ -12,6 +12,7 @@ from mapreduce_reloaded import combine, local, split
 from mapreduce_reloaded.__main__ import load, main
 from mapreduce_reloaded.api import JobSpec, Program, mapper, reducer
 from mapreduce_reloaded.examples.wordcount import program
+from mapreduce_reloaded.formats import kv
 
 CORPUS = Path(__file__).resolve().parents[2] / "testdata" / "corpus"
 INPUTS = (str(CORPUS / "*.txt"),)
@@ -264,6 +265,18 @@ def test_cli_input_format(tmp_path, capsys):
     assert words and records and words[1] == records[1]
 
 
+def test_cli_codecs(tmp_path):
+    """The codecs change how files are compressed, not what they hold."""
+    out, codecs = tmp_path / "out", ["--intermediate-codec", "snappy", "--output-codec", "zstd"]
+    main(["run", "--local", "--output-format", "kv", *codecs, "wordcount", str(out), RAVEN])
+    main(["run", "--local", "wordcount", str(tmp_path / "plain"), RAVEN])
+    part = out / "part-r-00000"
+    assert part.read_bytes()[5] == kv.CODEC_ZSTD
+    with open(part, "rb") as f:
+        lines = b"".join(b"%s\t%s\n" % pair for pair in kv.read(f))
+    assert lines == (tmp_path / "plain" / "part-r-00000").read_bytes()
+
+
 def test_cli_globs_once(tmp_path):
     (tmp_path / "[a].txt").write_bytes(Path(RAVEN).read_bytes())  # "[a]" is glob syntax
     main(["run", "--local", "wordcount", str(tmp_path / "out"), str(tmp_path / "*.txt")])
@@ -275,6 +288,7 @@ def test_cli_globs_once(tmp_path):
     [
         (["run", "wordcount", "out", RAVEN], "only --local"),
         (["run", "--local", "nope", "out", RAVEN], "No module named"),
+        (["run", "--local", "--output-codec", "zstd", "wordcount", "out", RAVEN], "only kv does"),
         (["run", "--local", "wordcount", "out", "missing"], "no input matches"),
         (["run", "--local", "-r", "0", "wordcount", "out", RAVEN], "at least 1"),
         (["run", "--local", "-m", "-1", "wordcount", "out", RAVEN], "m must not be negative"),
