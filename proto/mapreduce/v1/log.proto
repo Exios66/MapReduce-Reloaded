@@ -1,6 +1,6 @@
 // Records of the coordinator's write-ahead log (go/internal/wal). Each is
 // one decision, logged before any reply depends on it, so that a restarted
-// coordinator can replay them and resume its job (§3.3).
+// coordinator can replay them and resume its jobs (§3.3).
 
 syntax = "proto3";
 
@@ -16,7 +16,7 @@ message LogRecord {
   oneof record {
     JobSubmitted job_submitted = 1;
     TaskAssigned task_assigned = 2;
-    // A worker's report, as received.
+    // A worker's report, as received but for its log.
     ReportTaskRequest task_reported = 3;
     WorkerLost worker_lost = 4;
     Restarted restarted = 5;
@@ -39,6 +39,7 @@ message JobSubmitted {
   //      once every map task is complete too.
   //   1: map output in shared storage survives its worker, and the job ends
   //      with its last reduce task (ADR 0026).
+  //   2: as 1, but other jobs may run at the same time (ADR 0030).
   uint32 rules = 4;
 }
 
@@ -51,12 +52,12 @@ message TaskAssigned {
   Locality locality = 3;
 }
 
-// A worker was declared dead.
+// A worker was declared dead. It applies to every job then running.
 message WorkerLost {
   string worker_id = 1;
 }
 
-// A client cancelled the running job (CancelJob).
+// A client cancelled a running job (CancelJob).
 message JobCancelled {
   string job_id = 1;
 }

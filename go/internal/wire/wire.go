@@ -15,6 +15,7 @@ import (
 	"github.com/exios66/mapreduce-reloaded/go/internal/formats"
 	"github.com/exios66/mapreduce-reloaded/go/internal/jobfile"
 	"github.com/exios66/mapreduce-reloaded/go/internal/storage"
+	"github.com/exios66/mapreduce-reloaded/go/internal/udfhost"
 	"github.com/exios66/mapreduce-reloaded/go/pkg/api"
 )
 
@@ -25,14 +26,33 @@ const (
 	ShuffleStorage = "storage"
 )
 
+// The languages of job files, JobSpec.program_language. Empty means
+// LanguageGo.
+const (
+	LanguageGo     = "go"
+	LanguagePython = "python"
+)
+
 // JobSpec returns the job m describes, with its program loaded from its job
 // file (ADR 0015) or, without one, looked up in the registry by name. It
 // validates the result. A nonempty source takes precedence over the name
-// and may run package initializers. It returns load, unknown program or
+// and may run package initializers. A job file in a language that hosts
+// names runs there; one in Python with no host is accepted, but only a
+// worker with one can run it (ADR 0029). It returns load, unknown program or
 // partitioner or shuffle, URI conversion, and job validation errors.
-func JobSpec(m *pb.JobSpec) (api.JobSpec, error) {
+func JobSpec(m *pb.JobSpec, hosts udfhost.Hosts) (api.JobSpec, error) {
 	var p api.Program
-	if src := m.GetProgramSource(); src != "" {
+	switch language := m.GetProgramLanguage(); language {
+	case "", LanguageGo, LanguagePython:
+	default:
+		return api.JobSpec{}, fmt.Errorf("wire: unknown job file language %q; it must be go or python", language)
+	}
+	if src := m.GetProgramSource(); src != "" && m.GetProgramLanguage() == LanguagePython {
+		if len(src) > jobfile.MaxSize {
+			return api.JobSpec{}, fmt.Errorf("wire: %s: job file is %d bytes; the limit is 1 MiB", m.GetProgram(), len(src))
+		}
+		p = udfhost.Program(m, hosts[LanguagePython])
+	} else if src != "" {
 		var err error
 		if p, err = jobfile.Load(src); err != nil {
 			return api.JobSpec{}, fmt.Errorf("wire: %s: %w", m.GetProgram(), err)

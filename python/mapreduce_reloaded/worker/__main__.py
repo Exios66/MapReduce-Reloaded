@@ -3,7 +3,7 @@ with the same flags:
 
     python -m mapreduce_reloaded.worker -coordinator host:7070 [-listen :7071]
         [-advertise host:7071] [-work-dir dir] [-min-free-mib n] [-http :8081]
-        [-log-format text|json] [-log-level debug|info|warn|error]
+        [-mr path] [-log-format text|json] [-log-level debug|info|warn|error]
 
 It keeps map output in its work directory and serves it to reducers on
 -listen; other workers reach it at -advertise. It deletes a job's map output
@@ -13,9 +13,10 @@ temporary directory and removes it on exit. With -listen "" it serves nothing:
 every worker must then share the same -work-dir, and reducers read map output
 from there. With -http it serves Prometheus metrics at /metrics (§4.8).
 
-It runs the example programs, over local files, on one core (ADR 0027): jobs
-submitted as Go job files and files in object storage need Go workers. It
-exits with status 2 for bad flags and 1 for any other error.
+It runs the example programs and Python job files, over local files, on one
+core (ADR 0027). With -mr, the path of the Go mr command, it also runs Go job
+files (ADR 0029). Files in object storage need Go workers. It exits with
+status 2 for bad flags and 1 for any other error.
 """
 
 import argparse
@@ -31,7 +32,7 @@ from dataclasses import dataclass
 
 import grpc
 
-from mapreduce_reloaded import examples
+from mapreduce_reloaded import examples, udfhost, wire
 from mapreduce_reloaded.gen.mapreduce.v1 import coordinator_pb2_grpc, types_pb2
 from mapreduce_reloaded.local import raise_open_file_limit
 from mapreduce_reloaded.logs import FORMATS, LEVELS, setup_logs
@@ -58,6 +59,7 @@ class Options:
     advertise: str = ""
     work_dir: str = ""
     http: str = ""
+    mr: str = ""
     min_free_mib: int = 1024
     log_format: str = "text"
     log_level: str = "info"
@@ -70,6 +72,7 @@ _HELP = {
     "(default: this host and the -listen port)",
     "work_dir": "directory for map output (default: a temporary directory)",
     "http": "address to serve /metrics on (default: none)",
+    "mr": "the mr command, to run Go job files with (default: run none)",
     "min_free_mib": "take no task while the -work-dir file system has less than this free, in MiB",
     "log_format": "log format: text or json",
     "log_level": "lowest level to log: debug, info, warn or error",
@@ -108,8 +111,16 @@ def run(
     the worker's information and its metrics port (None without -http) before
     the worker registers. Once stop is set it waits up to grace seconds for the
     running attempt to end."""
+    hosts = {}
+    if o.mr:
+        hosts[wire.GO] = udfhost.command(wire.GO, o.mr)
+        try:
+            udfhost.check(hosts[wire.GO])
+        except ValueError as e:
+            raise ValueError(f"-mr cannot run job files: {e}") from e
     host = socket.gethostname()  # only a hint for locality scheduling (§3.4)
-    info = types_pb2.WorkerInfo(host=host, slots=1, capabilities=capabilities(examples.programs()))
+    can = capabilities(examples.programs(), hosts)
+    info = types_pb2.WorkerInfo(host=host, slots=1, capabilities=can)
     with ExitStack() as stack:
         work_dir = o.work_dir or stack.enter_context(temp_work_dir(tempfile.gettempdir()))
         if o.listen:
@@ -117,7 +128,7 @@ def run(
             info.shuffle_address = o.advertise or f"{host}:{srv.port}"
         channel = stack.enter_context(grpc.insecure_channel(o.coordinator))
         stub = coordinator_pb2_grpc.CoordinatorServiceStub(channel)
-        w = Worker(stub, work_dir, info, min_free=o.min_free_mib << 20)
+        w = Worker(stub, work_dir, info, hosts=hosts, min_free=o.min_free_mib << 20)
         port = None
         if o.http:
             web = serve_http(http_address(o.http), metrics.handler(w.stats))

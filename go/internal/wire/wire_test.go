@@ -1,6 +1,8 @@
 package wire
 
 import (
+	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +10,8 @@ import (
 
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	"github.com/exios66/mapreduce-reloaded/go/internal/formats"
+	"github.com/exios66/mapreduce-reloaded/go/internal/jobfile"
+	"github.com/exios66/mapreduce-reloaded/go/internal/udfhost"
 	"github.com/exios66/mapreduce-reloaded/go/pkg/api"
 
 	_ "github.com/exios66/mapreduce-reloaded/go/examples/wordcount"
@@ -33,7 +37,7 @@ func TestJobSpec(t *testing.T) {
 		IntermediateCodec: "zstd",
 		OutputCodec:       "snappy",
 	}
-	spec, err := JobSpec(m)
+	spec, err := JobSpec(m, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +49,7 @@ func TestJobSpec(t *testing.T) {
 	}
 
 	m.UseCombiner = false
-	if spec, _ := JobSpec(m); spec.Program.Combiner != nil {
+	if spec, _ := JobSpec(m, nil); spec.Program.Combiner != nil {
 		t.Fatal("combiner kept with use_combiner false")
 	}
 }
@@ -60,16 +64,16 @@ func TestJobFile(t *testing.T) {
 		Program: "wordcount.go", ProgramSource: string(src), Inputs: []string{"in"}, Output: "o",
 		NumReduceTasks: 1, UseCombiner: true,
 	}
-	spec, err := JobSpec(m)
+	spec, err := JobSpec(m, nil)
 	if err != nil || spec.Program.Mapper == nil || spec.Program.Combiner == nil {
 		t.Fatalf("got %+v, %v", spec.Program, err)
 	}
 	m.UseCombiner = false
-	if spec, _ := JobSpec(m); spec.Program.Combiner != nil {
+	if spec, _ := JobSpec(m, nil); spec.Program.Combiner != nil {
 		t.Fatal("combiner kept with use_combiner false")
 	}
 	m.ProgramSource = "package job"
-	if _, err := JobSpec(m); err == nil || !strings.Contains(err.Error(), "no Map") {
+	if _, err := JobSpec(m, nil); err == nil || !strings.Contains(err.Error(), "no Map") {
 		t.Fatalf("a job file without Map: got %v", err)
 	}
 }
@@ -97,7 +101,7 @@ func TestJobFileOverridesAndCacheIsolation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m.UseCombiner, m.Partitioner = tc.combiner, tc.partitioner
-			spec, err := JobSpec(m)
+			spec, err := JobSpec(m, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -110,8 +114,45 @@ func TestJobFileOverridesAndCacheIsolation(t *testing.T) {
 		})
 	}
 	m.ProgramSource = "package job" // must not fall back to the registered wordcount
-	if _, err := JobSpec(m); err == nil || !strings.Contains(err.Error(), "wire: wordcount: job file: it has no Map") {
+	if _, err := JobSpec(m, nil); err == nil || !strings.Contains(err.Error(), "wire: wordcount: job file: it has no Map") {
 		t.Fatalf("invalid source not identified: %v", err)
+	}
+}
+
+// logContext is all of an api.Context that starting a host uses.
+type logContext struct{ api.Context }
+
+func (logContext) Logger() *slog.Logger { return slog.New(slog.DiscardHandler) }
+func (logContext) Task() api.TaskID     { return api.TaskID{} }
+func (logContext) Input() string        { return "" }
+
+// A Python job file is not loaded here: its program runs in a host of the
+// worker's, or, with none, only names itself (ADR 0029).
+func TestPythonJobFile(t *testing.T) {
+	m := &pb.JobSpec{
+		Program: "wc.py", ProgramLanguage: "python", ProgramSource: "not checked", UseCombiner: true,
+		Inputs: []string{"file:///in"}, Output: "file:///out", NumReduceTasks: 1,
+	}
+	for _, hosts := range []udfhost.Hosts{nil, {"python": {"/no/such/python"}}} {
+		spec, err := JobSpec(m, hosts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spec.Program.Combiner != nil {
+			t.Error("the combiner is the host's to know of")
+		}
+		_, err = udfhost.Open(context.Background(), spec.Program, logContext{})
+		if err == nil || (hosts == nil) != strings.Contains(err.Error(), "nothing here runs those") {
+			t.Errorf("with hosts %v: %v", hosts, err)
+		}
+	}
+	m.ProgramSource = strings.Repeat("#", jobfile.MaxSize+1)
+	if _, err := JobSpec(m, nil); err == nil || !strings.Contains(err.Error(), "the limit is 1 MiB") {
+		t.Errorf("a big job file: %v", err)
+	}
+	m.ProgramLanguage = "ruby"
+	if _, err := JobSpec(m, nil); err == nil || !strings.Contains(err.Error(), `unknown job file language "ruby"`) {
+		t.Errorf("got %v", err)
 	}
 }
 
@@ -119,7 +160,7 @@ func TestPartitioner(t *testing.T) {
 	m := &pb.JobSpec{Program: "test.partitioned", Inputs: []string{"in"}, Output: "o", NumReduceTasks: 1}
 	for name, custom := range map[string]bool{"": true, "hash": false} {
 		m.Partitioner = name
-		if spec, err := JobSpec(m); err != nil || (spec.Program.Partitioner != nil) != custom {
+		if spec, err := JobSpec(m, nil); err != nil || (spec.Program.Partitioner != nil) != custom {
 			t.Errorf("partitioner %q: got %+v, %v; want the program's own: %v", name, spec.Program.Partitioner, err, custom)
 		}
 	}
@@ -133,7 +174,7 @@ func TestJobSpecErrors(t *testing.T) {
 		"R must be":           {Program: "wordcount", Inputs: []string{"in"}, Output: "o"},
 		"unknown format":      {Program: "wordcount", Inputs: []string{"in"}, Output: "o", NumReduceTasks: 1, OutputFormat: "parquet"},
 	} {
-		if _, err := JobSpec(m); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := JobSpec(m, nil); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("got %v, want an error containing %q", err, want)
 		}
 	}

@@ -98,16 +98,18 @@ class ShutdownInstruction(_message.Message):
     def __init__(self) -> None: ...
 
 class ReportTaskRequest(_message.Message):
-    __slots__ = ("worker_id", "attempt", "success", "failure")
+    __slots__ = ("worker_id", "attempt", "success", "failure", "log")
     WORKER_ID_FIELD_NUMBER: _ClassVar[int]
     ATTEMPT_FIELD_NUMBER: _ClassVar[int]
     SUCCESS_FIELD_NUMBER: _ClassVar[int]
     FAILURE_FIELD_NUMBER: _ClassVar[int]
+    LOG_FIELD_NUMBER: _ClassVar[int]
     worker_id: str
     attempt: _types_pb2.TaskAttemptId
     success: TaskSuccess
     failure: TaskFailure
-    def __init__(self, worker_id: _Optional[str] = ..., attempt: _Optional[_Union[_types_pb2.TaskAttemptId, _Mapping]] = ..., success: _Optional[_Union[TaskSuccess, _Mapping]] = ..., failure: _Optional[_Union[TaskFailure, _Mapping]] = ...) -> None: ...
+    log: str
+    def __init__(self, worker_id: _Optional[str] = ..., attempt: _Optional[_Union[_types_pb2.TaskAttemptId, _Mapping]] = ..., success: _Optional[_Union[TaskSuccess, _Mapping]] = ..., failure: _Optional[_Union[TaskFailure, _Mapping]] = ..., log: _Optional[str] = ...) -> None: ...
 
 class TaskSuccess(_message.Message):
     __slots__ = ("outputs", "counters")
@@ -240,11 +242,49 @@ class ListJobsResponse(_message.Message):
     def __init__(self, jobs: _Optional[_Iterable[_Union[JobSummary, _Mapping]]] = ...) -> None: ...
 
 class JobSummary(_message.Message):
-    __slots__ = ("status", "program", "output")
+    __slots__ = ("status", "program", "output", "priority")
     STATUS_FIELD_NUMBER: _ClassVar[int]
     PROGRAM_FIELD_NUMBER: _ClassVar[int]
     OUTPUT_FIELD_NUMBER: _ClassVar[int]
+    PRIORITY_FIELD_NUMBER: _ClassVar[int]
     status: GetJobStatusResponse
     program: str
     output: str
-    def __init__(self, status: _Optional[_Union[GetJobStatusResponse, _Mapping]] = ..., program: _Optional[str] = ..., output: _Optional[str] = ...) -> None: ...
+    priority: int
+    def __init__(self, status: _Optional[_Union[GetJobStatusResponse, _Mapping]] = ..., program: _Optional[str] = ..., output: _Optional[str] = ..., priority: _Optional[int] = ...) -> None: ...
+
+class GetJobAttemptsRequest(_message.Message):
+    __slots__ = ("job_id",)
+    JOB_ID_FIELD_NUMBER: _ClassVar[int]
+    job_id: str
+    def __init__(self, job_id: _Optional[str] = ...) -> None: ...
+
+class GetJobAttemptsResponse(_message.Message):
+    __slots__ = ("attempts",)
+    ATTEMPTS_FIELD_NUMBER: _ClassVar[int]
+    attempts: _containers.RepeatedCompositeFieldContainer[JobAttempt]
+    def __init__(self, attempts: _Optional[_Iterable[_Union[JobAttempt, _Mapping]]] = ...) -> None: ...
+
+class JobAttempt(_message.Message):
+    __slots__ = ("kind", "index", "attempt", "worker_id", "started_at", "ended_at", "backup", "outcome", "error", "log")
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    INDEX_FIELD_NUMBER: _ClassVar[int]
+    ATTEMPT_FIELD_NUMBER: _ClassVar[int]
+    WORKER_ID_FIELD_NUMBER: _ClassVar[int]
+    STARTED_AT_FIELD_NUMBER: _ClassVar[int]
+    ENDED_AT_FIELD_NUMBER: _ClassVar[int]
+    BACKUP_FIELD_NUMBER: _ClassVar[int]
+    OUTCOME_FIELD_NUMBER: _ClassVar[int]
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    LOG_FIELD_NUMBER: _ClassVar[int]
+    kind: _types_pb2.TaskKind
+    index: int
+    attempt: int
+    worker_id: str
+    started_at: _timestamp_pb2.Timestamp
+    ended_at: _timestamp_pb2.Timestamp
+    backup: bool
+    outcome: str
+    error: str
+    log: str
+    def __init__(self, kind: _Optional[_Union[_types_pb2.TaskKind, str]] = ..., index: _Optional[int] = ..., attempt: _Optional[int] = ..., worker_id: _Optional[str] = ..., started_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., ended_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., backup: _Optional[bool] = ..., outcome: _Optional[str] = ..., error: _Optional[str] = ..., log: _Optional[str] = ...) -> None: ...

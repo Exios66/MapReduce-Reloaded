@@ -30,7 +30,7 @@ from mapreduce_reloaded.gen.mapreduce.v1 import (
     types_pb2,
 )
 from mapreduce_reloaded.split import default_r, plan, plan_m
-from mapreduce_reloaded.wire import PROGRAMS, input_split, path, validate
+from mapreduce_reloaded.wire import GO, PROGRAMS, input_split, path, validate
 
 log = logging.getLogger(__name__)
 
@@ -371,10 +371,10 @@ def missing(w: types_pb2.WorkerInfo | None, job: types_pb2.JobSpec) -> str:
     if w is None or not w.HasField("capabilities"):
         return ""
     c = w.capabilities
-    # Go is the only language job files have (ADR 0015).
     if job.program_source:
-        if "go" not in c.job_file_languages:
-            return "go job files"
+        language = job.program_language or GO
+        if language not in c.job_file_languages:
+            return f"{language} job files"
     elif job.program not in c.programs:
         return f'program "{job.program}"'
     for codec in (job.intermediate_codec, job.output_codec):

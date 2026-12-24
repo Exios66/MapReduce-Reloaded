@@ -485,11 +485,12 @@ def test_metrics(cluster, expected):
 
 
 def test_capabilities():
-    """A worker offers what it has: these programs, no job files and no object
-    storage."""
+    """A worker offers what it has: these programs, Python job files, those it
+    has a host for, and no object storage."""
     got = capabilities(examples.programs())
     assert list(got.programs) == sorted(examples.NAMES)
-    assert not got.job_file_languages and not got.storage_schemes
+    assert list(got.job_file_languages) == ["python"] and not got.storage_schemes
+    assert list(capabilities({}, {"go": ["mr"]}).job_file_languages) == ["go", "python"]
     assert list(got.codecs) == kv.available_codecs() == ["none", "zstd", "snappy"]
 
 

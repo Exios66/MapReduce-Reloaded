@@ -61,13 +61,14 @@ import (
 	"github.com/exios66/mapreduce-reloaded/go/internal/jobfile"
 	"github.com/exios66/mapreduce-reloaded/go/internal/local"
 	"github.com/exios66/mapreduce-reloaded/go/internal/storage"
+	"github.com/exios66/mapreduce-reloaded/go/internal/udfhost"
 	"github.com/exios66/mapreduce-reloaded/go/internal/wire"
 	"github.com/exios66/mapreduce-reloaded/go/pkg/api"
 )
 
 const usage = `usage:
-  mr run -local [job flags] <program | job.go> <output-dir> <inputs>
-  mr submit [-coordinator addr] [-max-skipped N] [-shuffle worker|storage] [-wait] [job flags] <program | job.go> <output-dir> <inputs>
+  mr run -local [-python path] [job flags] <program | job.go | job.py> <output-dir> <inputs>
+  mr submit [-coordinator addr] [-max-skipped N] [-priority N] [-shuffle worker|storage] [-wait] [job flags] <program | job.go | job.py> <output-dir> <inputs>
   mr status [-coordinator addr] <job-id>
   mr cancel [-coordinator addr] <job-id>
   mr list [-coordinator addr]
@@ -77,7 +78,8 @@ job flags:
   -m M (exact number of map tasks)  -r R  -param name=value (repeatable)
   -input-format text|kv  -output-format text|kv
   -intermediate-codec none|zstd|snappy  -output-codec none|zstd|snappy
-  -combiner=false (run without the program's combiner)`
+  -combiner=false (run without the program's combiner)
+  -udf go|python (the job file's language, if its name does not say)`
 
 // pollInterval is how often submit -wait checks the job's status.
 const pollInterval = 500 * time.Millisecond
@@ -113,9 +115,17 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return upload(args[1:], stdout)
 	case "cat":
 		return cat(args[1:], stdout)
+	case "udf-host": // for Python workers, which run Go job files with it (ADR 0029)
+		if code := udfhost.Main(args[1:]); code != 0 {
+			return errHostFailed
+		}
+		return nil
 	}
 	return errors.New(usage)
 }
+
+// errHostFailed is the error of mr udf-host, which has said why.
+var errHostFailed = errors.New("the job file's host failed")
 
 // job is a job as given on the command line.
 type job struct {
@@ -127,8 +137,9 @@ type job struct {
 	// Codec and format names, checked when the job is validated.
 	inputFormat, intermediateCodec, outputFormat, outputCodec string
 	combiner                                                  bool
-	// source is the job file's Go source, when program names one (ADR 0015).
-	source string
+	// source is the job file's source, when program names one, and language
+	// what it is in (ADR 0015, ADR 0029).
+	source, language string
 }
 
 // jobFlags are the flags that describe a job.
@@ -137,6 +148,7 @@ type jobFlags struct {
 	params                                                    params
 	inputFormat, intermediateCodec, outputFormat, outputCodec *string
 	combiner                                                  *bool
+	udf                                                       *string
 }
 
 // addJobFlags defines the job flags on fs; defaultR is the default of -r.
@@ -151,6 +163,7 @@ func addJobFlags(fs *flag.FlagSet, defaultR uint) jobFlags {
 		outputFormat:      fs.String("output-format", "text", "output format: text or kv"),
 		outputCodec:       fs.String("output-codec", "none", "compression for kv output: none, zstd or snappy"),
 		combiner:          fs.Bool("combiner", true, "run the program's combiner on map output, if it has one (§4.3)"),
+		udf:               fs.String("udf", "", "the program is a job file in this language: go or python (default: as its name ends, .go or .py)"),
 	}
 	fs.Var(f.params, "param", "a `name=value` parameter for the program; may be repeated")
 	return f
@@ -172,8 +185,8 @@ func (p params) Set(v string) error {
 
 // job returns the job described by the flags and arguments of a parsed fs.
 // -m is passed on as the exact number of map tasks (ADR 0016); the runner
-// cuts the input. A program ending in .go is read as a job file and named
-// by its basename, without validation. It returns errors for missing
+// cuts the input. A program ending in .go or .py, or any with -udf, is read as
+// a job file and named by its basename, without validation. It returns errors for missing
 // arguments, oversized task counts, or job file reads or size limits.
 func (f jobFlags) job(fs *flag.FlagSet) (job, error) {
 	if fs.NArg() < 3 {
@@ -190,7 +203,16 @@ func (f jobFlags) job(fs *flag.FlagSet) (job, error) {
 		inputFormat: *f.inputFormat, intermediateCodec: *f.intermediateCodec, outputFormat: *f.outputFormat,
 		outputCodec: *f.outputCodec, combiner: *f.combiner,
 	}
-	if strings.HasSuffix(j.program, ".go") {
+	switch j.language = *f.udf; {
+	case j.language != "" && j.language != wire.LanguageGo && j.language != wire.LanguagePython:
+		return job{}, fmt.Errorf("-udf %s: it must be go or python", j.language)
+	case j.language != "":
+	case strings.HasSuffix(j.program, ".go"):
+		j.language = wire.LanguageGo
+	case strings.HasSuffix(j.program, ".py"):
+		j.language = wire.LanguagePython
+	}
+	if j.language != "" {
 		src, err := readJobFile(j.program)
 		if err != nil {
 			return job{}, err
@@ -203,7 +225,7 @@ func (f jobFlags) job(fs *flag.FlagSet) (job, error) {
 
 // readJobFile reads a job file, refusing one over jobfile.MaxSize before
 // reading it all.
-// It returns open, read, close, or size-limit errors without validating Go code.
+// It returns open, read, close, or size-limit errors without validating the code.
 func readJobFile(path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -219,16 +241,22 @@ func readJobFile(path string) ([]byte, error) {
 	return src, nil
 }
 
-// load returns the job's program: its job file, interpreted, or the
-// registered program it names.
+// load returns the job's program: its job file, interpreted or to run in the
+// interpreter python, or the registered program it names.
 // It returns jobfile.Load errors or an error for an unknown registered name.
-func (j job) load() (api.Program, error) {
+func (j job) load(python string) (api.Program, error) {
+	if j.language == wire.LanguagePython {
+		return udfhost.Program(&pb.JobSpec{
+			Program: j.program, ProgramSource: j.source, ProgramLanguage: j.language,
+			Params: j.params, NumReduceTasks: j.r, UseCombiner: j.combiner,
+		}, udfhost.Command(j.language, python)), nil
+	}
 	if j.source != "" {
 		return jobfile.Load(j.source)
 	}
 	p, ok := api.Lookup(j.program)
 	if !ok {
-		return api.Program{}, fmt.Errorf("unknown program %q; registered: %s, or a .go job file",
+		return api.Program{}, fmt.Errorf("unknown program %q; registered: %s, or a .go or .py job file",
 			j.program, strings.Join(api.Programs(), ", "))
 	}
 	return p, nil
@@ -249,6 +277,7 @@ func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
 func runLocal(args []string, stderr io.Writer) (err error) {
 	fs := newFlagSet("run", stderr)
 	isLocal := fs.Bool("local", false, "run every task in this process")
+	python := fs.String("python", "python3", "the interpreter that runs a Python job file; it needs the mapreduce_reloaded package")
 	flags := addJobFlags(fs, 1)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -260,7 +289,7 @@ func runLocal(args []string, stderr io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
-	program, err := j.load()
+	program, err := j.load(*python)
 	if err != nil {
 		return err
 	}
@@ -286,8 +315,8 @@ func runLocal(args []string, stderr io.Writer) (err error) {
 
 // submit parses mr submit arguments and submits a job to the coordinator,
 // requesting the program's combiner unless -combiner=false is set.
-// A .go program path is read locally and its source sent for validation
-// by the coordinator.
+// A .go or .py program path is read locally and its source sent; the
+// coordinator validates Go, and a Python one is loaded by its first task.
 // Without -wait it writes the job ID to stdout; with -wait it waits for a
 // terminal state and writes status and counters instead, returning an error
 // if the job failed or was cancelled. Flag diagnostics go to stderr.
@@ -300,6 +329,7 @@ func submit(args []string, stdout, stderr io.Writer) error {
 	wait := fs.Bool("wait", false, "wait for the job to finish, then print its status")
 	maxSkipped := fs.Int64("max-skipped", -1, "fail the job if it would skip more bad records than this (negative: no limit)")
 	shuffle := fs.String("shuffle", wire.ShuffleWorker, "where map output waits for the reduce tasks: worker, on the disk of the worker that wrote it, or storage, with the job's output")
+	priority := fs.Int("priority", 0, "jobs with a higher priority get workers first; equal ones share them")
 	flags := addJobFlags(fs, 0) // 0: the coordinator picks R from its worker count
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -308,12 +338,15 @@ func submit(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if *priority < math.MinInt32 || *priority > math.MaxInt32 {
+		return fmt.Errorf("-priority %d is out of range", *priority)
+	}
 	// Send absolute URIs, so the coordinator and workers resolve them the
 	// same way whatever their working directory.
 	spec := &pb.JobSpec{
 		Program: j.program, NumMapTasks: uint32(j.m), NumReduceTasks: j.r, UseCombiner: j.combiner, Params: j.params,
-		ProgramSource: j.source,
-		InputFormat:   j.inputFormat, OutputFormat: j.outputFormat,
+		ProgramSource: j.source, ProgramLanguage: j.language, Priority: int32(*priority),
+		InputFormat: j.inputFormat, OutputFormat: j.outputFormat,
 		IntermediateCodec: j.intermediateCodec, OutputCodec: j.outputCodec, Shuffle: *shuffle,
 	}
 	if *maxSkipped >= 0 {

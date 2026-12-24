@@ -232,6 +232,7 @@ def test_lost_shared_output_fails_the_job(one_line, tmp_path):
 CAPS = types_pb2.WorkerCapabilities(
     programs=["wordcount"], job_file_languages=["go"], codecs=["zstd"], storage_schemes=["s3"]
 )
+PYTHON = types_pb2.WorkerCapabilities(job_file_languages=["python"])
 WORDCOUNT = types_pb2.WorkerCapabilities(programs=["wordcount"])
 
 
@@ -253,6 +254,10 @@ WORDCOUNT = types_pb2.WorkerCapabilities(programs=["wordcount"])
         (CAPS, {"program": "grep"}, 'program "grep"'),
         (CAPS, {"program": "x.go", "program_source": "package job"}, ""),
         (WORDCOUNT, {"program": "x.go", "program_source": "package job"}, "go job files"),
+        (CAPS, {"program_source": "package job", "program_language": "go"}, ""),
+        (CAPS, {"program_source": "x", "program_language": "python"}, "python job files"),
+        (PYTHON, {"program_source": "x", "program_language": "python"}, ""),
+        (PYTHON, {"program_source": "package job"}, "go job files"),
         (CAPS, {"program": "wordcount", "intermediate_codec": "snappy"}, 'codec "snappy"'),
         (CAPS, {"program": "wordcount", "output_codec": "snappy"}, 'codec "snappy"'),
         (WORDCOUNT, {"program": "wordcount", "inputs": ["file:///a", "s3://b/i"]}, "s3:// storage"),

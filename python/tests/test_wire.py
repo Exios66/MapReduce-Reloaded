@@ -55,9 +55,29 @@ def test_job_spec_rejects(change, msg):
         wire.job_spec(job(**change), examples.programs())
 
 
-def test_job_spec_cannot_run_job_files():
-    with pytest.raises(wire.CannotRun, match="job file"):
-        wire.job_spec(job(program_source="package main"), examples.programs())
+def test_job_spec_of_a_go_job_file():
+    """Only a worker with a host for Go runs one (ADR 0029)."""
+    for language in ("", "go"):
+        m = job(program="x.go", program_source="package main", program_language=language)
+        with pytest.raises(wire.CannotRun, match="x.go is a Go job file"):
+            wire.job_spec(m, {})
+        spec = wire.job_spec(m, {}, {"go": ["mr", "udf-host"]})
+        assert spec.program.mapper.command == ["mr", "udf-host"]
+        assert spec.program.mapper.job == m
+
+
+def test_job_spec_of_a_python_job_file():
+    source = "from mapreduce_reloaded.examples.wordcount import program"
+    m = job(program="x.py", program_source=source, program_language="python")
+    assert wire.job_spec(m, {}).program.combiner is None
+    m.use_combiner = True
+    assert wire.job_spec(m, {}).program == examples.programs()["wordcount"]
+    m.program_source = "x = 1"
+    with pytest.raises(ValueError, match="wire: x.py: job file: it has no program"):
+        wire.job_spec(m, {})
+    m.program_language = "ruby"
+    with pytest.raises(ValueError, match='unknown job file language "ruby"; it must be go or py'):
+        wire.job_spec(m, {})
 
 
 def test_split():

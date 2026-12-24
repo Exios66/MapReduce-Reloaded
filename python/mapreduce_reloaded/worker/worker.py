@@ -15,11 +15,12 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from functools import partial
+from types import MappingProxyType
 from typing import BinaryIO
 
 import grpc
 
-from mapreduce_reloaded import examples, task, wire
+from mapreduce_reloaded import examples, task, udfhost, wire
 from mapreduce_reloaded.api import Pair, Program
 from mapreduce_reloaded.formats import kv
 from mapreduce_reloaded.gen.mapreduce.v1 import (
@@ -60,11 +61,17 @@ _REGISTER_AGAIN = frozenset(
 )
 
 
-def capabilities(programs: Mapping[str, Program]) -> types_pb2.WorkerCapabilities:
-    """Says what a worker with programs can run, for WorkerInfo (ADR 0027): no
-    job files, which are Go source, nothing that is not a local file, and only
-    the codecs whose packages are installed."""
-    return types_pb2.WorkerCapabilities(programs=sorted(programs), codecs=kv.available_codecs())
+def capabilities(
+    programs: Mapping[str, Program], hosts: Mapping[str, Sequence[str]] = MappingProxyType({})
+) -> types_pb2.WorkerCapabilities:
+    """Says what a worker with programs can run, for WorkerInfo (ADR 0027):
+    job files in Python and in the languages of hosts, nothing that is not a
+    local file, and only the codecs whose packages are installed."""
+    return types_pb2.WorkerCapabilities(
+        programs=sorted(programs),
+        job_file_languages=sorted({wire.PYTHON, *hosts}),
+        codecs=kv.available_codecs(),
+    )
 
 
 class Forgotten(Exception):
@@ -97,7 +104,8 @@ class Worker:
     If info.shuffle_address is set, the caller serves work_dir there with a
     shuffle.Server; otherwise every worker must share work_dir.
 
-    programs are the programs it can run, by name. It takes no task while
+    programs are the programs it can run, by name, and hosts the commands that
+    run job files in other languages, by language (ADR 0029). It takes no task while
     work_dir's file system has under min_free bytes free, as free_bytes tells
     it, asking again every disk_poll seconds. keep_ended_jobs keeps the map
     output of jobs that have ended, for tests and debugging."""
@@ -109,6 +117,7 @@ class Worker:
         info: types_pb2.WorkerInfo,
         *,
         programs: Mapping[str, Program] | None = None,
+        hosts: Mapping[str, Sequence[str]] = MappingProxyType({}),
         min_free: int = 0,
         keep_ended_jobs: bool = False,
         free_bytes: Callable[[str], int] = free_bytes,
@@ -116,6 +125,7 @@ class Worker:
     ):
         self._coordinator, self._work_dir, self._info = coordinator, work_dir, info
         self._programs = examples.programs() if programs is None else programs
+        self._hosts = hosts
         self._min_free, self._free_bytes, self._disk_poll = min_free, free_bytes, disk_poll
         self.keep_ended_jobs = keep_ended_jobs
         self.stats = Stats()
@@ -288,7 +298,7 @@ class Worker:
 
     def _job_spec(self, m: types_pb2.JobSpec):
         try:
-            return wire.job_spec(m, self._programs)
+            return wire.job_spec(m, self._programs, self._hosts)
         except ValueError as e:
             raise Fatal(str(e)) from e
 
@@ -487,7 +497,7 @@ def failure(e: BaseException) -> coordinator_pb2.TaskFailure:
     # A path or a user's message may hold what UTF-8 cannot.
     f = coordinator_pb2.TaskFailure(
         message=message[:MAX_MESSAGE].encode(errors="backslashreplace").decode(),
-        fatal=isinstance(e, Fatal),
+        fatal=isinstance(e, Fatal) or isinstance(e, udfhost.UserError) and e.fatal,
     )
     if isinstance(e, task.CrashError):
         f.failed_record = e.record

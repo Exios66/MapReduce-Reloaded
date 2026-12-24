@@ -46,7 +46,7 @@ func FuzzJobSpec(f *testing.F) {
 			return
 		}
 		m.ProgramSource = ""
-		_, _ = JobSpec(&m)
+		_, _ = JobSpec(&m, nil)
 	})
 }
 

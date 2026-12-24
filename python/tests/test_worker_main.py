@@ -25,10 +25,24 @@ SUCCEEDED = coordinator_pb2.JOB_STATE_SUCCEEDED
 
 
 def test_parse():
-    assert cmd.parse([]) == cmd.Options("localhost:7070", ":7071", "", "", "", 1024, "text", "info")
+    assert cmd.parse([]) == cmd.Options(
+        "localhost:7070", ":7071", "", "", "", "", 1024, "text", "info"
+    )
     args = ["-coordinator", "c:1", "--listen=:2", "-advertise", "a:2", "-work-dir", "d"]
-    args += ["-http", ":3", "-min-free-mib", "0", "-log-format", "json", "-log-level=warn"]
-    assert cmd.parse(args) == cmd.Options("c:1", ":2", "a:2", "d", ":3", 0, "json", "warn")
+    args += [
+        "-http",
+        ":3",
+        "-mr",
+        "bin/mr",
+        "-min-free-mib",
+        "0",
+        "-log-format",
+        "json",
+        "-log-level=warn",
+    ]
+    assert cmd.parse(args) == cmd.Options(
+        "c:1", ":2", "a:2", "d", ":3", "bin/mr", 0, "json", "warn"
+    )
 
 
 @pytest.mark.parametrize(
@@ -269,3 +283,22 @@ def test_run_as_module(monkeypatch):
     with pytest.raises(SystemExit) as e:
         runpy.run_module("mapreduce_reloaded.worker", run_name="__main__")
     assert e.value.code == 0
+
+
+def script(path, body):
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+    return str(path)
+
+
+def test_the_mr_flag(coordinator, tmp_path):
+    """With -mr the worker says that it runs Go job files, once it has seen
+    that the command can (ADR 0029)."""
+    _, addr, _ = coordinator()
+    mr = script(tmp_path / "mr", 'test "$*" = "udf-host -check"')
+    w = Running(cmd.Options(coordinator=addr, listen="127.0.0.1:0", mr=mr))
+    assert list(w.info.capabilities.job_file_languages) == ["go", "python"]
+    w.stop()
+    old = script(tmp_path / "old", "echo mr: unknown command udf-host >&2; exit 1")
+    with pytest.raises(ValueError, match="-mr cannot run job files: .*unknown command udf-host"):
+        cmd.run(cmd.Options(coordinator=addr, mr=old), threading.Event())

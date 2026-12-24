@@ -247,3 +247,28 @@ func TestRunRemovesTempWorkDir(t *testing.T) {
 		t.Fatalf("work directory after exit: %v", err)
 	}
 }
+
+// With -python the worker says that it runs Python job files, once it has
+// seen that the interpreter can (ADR 0029).
+func TestPythonFlag(t *testing.T) {
+	script := func(body string) string {
+		path := filepath.Join(t.TempDir(), "python")
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	coord, addr, _ := coordinatorAt(t, "")
+	_, _, stop := runWorker(t, config{coordinator: addr, python: script(`test "$*" = "-m mapreduce_reloaded.udf -check"`)})
+	eventually(t, "a registration", func() bool { return len(coord.registered()) == 1 })
+	if got := coord.registered()[0].GetCapabilities().GetJobFileLanguages(); !slices.Equal(got, []string{"go", "python"}) {
+		t.Errorf("runs job files in %v", got)
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	err := run(context.Background(), config{coordinator: addr, python: script("echo No module named mapreduce_reloaded >&2; exit 1")}, nil)
+	if err == nil || !strings.Contains(err.Error(), "-python cannot run job files") || !strings.Contains(err.Error(), "No module named") {
+		t.Errorf("got %v", err)
+	}
+}

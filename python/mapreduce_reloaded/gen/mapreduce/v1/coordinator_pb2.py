@@ -27,7 +27,7 @@ from google.protobuf import timestamp_pb2 as google_dot_protobuf_dot_timestamp__
 from mapreduce_reloaded.gen.mapreduce.v1 import types_pb2 as mapreduce_dot_v1_dot_types__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x1emapreduce/v1/coordinator.proto\x12\x0cmapreduce.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x18mapreduce/v1/types.proto\"A\n\x15RegisterWorkerRequest\x12(\n\x06worker\x18\x01 \x01(\x0b\x32\x18.mapreduce.v1.WorkerInfo\"b\n\x16RegisterWorkerResponse\x12\x11\n\tworker_id\x18\x01 \x01(\t\x12\x35\n\x12heartbeat_interval\x18\x02 \x01(\x0b\x32\x19.google.protobuf.Duration\"7\n\x12RequestTaskRequest\x12\x11\n\tworker_id\x18\x01 \x01(\t\x12\x0e\n\x06paused\x18\x02 \x01(\x08\"\xe5\x01\n\x13RequestTaskResponse\x12)\n\x08map_task\x18\x01 \x01(\x0b\x32\x15.mapreduce.v1.MapTaskH\x00\x12/\n\x0breduce_task\x18\x02 \x01(\x0b\x32\x18.mapreduce.v1.ReduceTaskH\x00\x12-\n\x04wait\x18\x03 \x01(\x0b\x32\x1d.mapreduce.v1.WaitInstructionH\x00\x12\x35\n\x08shutdown\x18\x04 \x01(\x0b\x32!.mapreduce.v1.ShutdownInstructionH\x00\x42\x0c\n\nassignment\"\x9a\x01\n\x07MapTask\x12,\n\x07\x61ttempt\x18\x01 \x01(\x0b\x32\x1b.mapreduce.v1.TaskAttemptId\x12\"\n\x03job\x18\x02 \x01(\x0b\x32\x15.mapreduce.v1.JobSpec\x12\'\n\x05split\x18\x03 \x01(\x0b\x32\x18.mapreduce.v1.InputSplit\x12\x14\n\x0cskip_records\x18\x04 \x03(\x04\"\xa6\x01\n\nReduceTask\x12,\n\x07\x61ttempt\x18\x01 \x01(\x0b\x32\x1b.mapreduce.v1.TaskAttemptId\x12\"\n\x03job\x18\x02 \x01(\x0b\x32\x15.mapreduce.v1.JobSpec\x12\x30\n\x07sources\x18\x03 \x03(\x0b\x32\x1f.mapreduce.v1.PartitionLocation\x12\x14\n\x0cskip_records\x18\x04 \x03(\x04\"A\n\x0fWaitInstruction\x12.\n\x0bretry_after\x18\x01 \x01(\x0b\x32\x19.google.protobuf.Duration\"\x15\n\x13ShutdownInstruction\"\xbb\x01\n\x11ReportTaskRequest\x12\x11\n\tworker_id\x18\x01 \x01(\t\x12,\n\x07\x61ttempt\x18\x02 \x01(\x0b\x32\x1b.mapreduce.v1.TaskAttemptId\x12,\n\x07success\x18\x03 \x01(\x0b\x32\x19.mapreduce.v1.TaskSuccessH\x00\x12,\n\x07\x66\x61ilure\x18\x04 \x01(\x0b\x32\x19.mapreduce.v1.TaskFailureH\x00\x42\t\n\x07outcome\"i\n\x0bTaskSuccess\x12\x30\n\x07outputs\x18\x01 \x03(\x0b\x32\x1f.mapreduce.v1.PartitionLocation\x12(\n\x08\x63ounters\x18\x02 \x01(\x0b\x32\x16.mapreduce.v1.Counters\"\x91\x01\n\x0bTaskFailure\x12\x0f\n\x07message\x18\x01 \x01(\t\x12\x1a\n\rfailed_record\x18\x02 \x01(\x04H\x00\x88\x01\x01\x12\x34\n\x0blost_output\x18\x03 \x01(\x0b\x32\x1f.mapreduce.v1.PartitionLocation\x12\r\n\x05\x66\x61tal\x18\x04 \x01(\x08\x42\x10\n\x0e_failed_record\"&\n\x12ReportTaskResponse\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\"R\n\x10HeartbeatRequest\x12\x11\n\tworker_id\x18\x01 \x01(\t\x12+\n\x07running\x18\x02 \x03(\x0b\x32\x1a.mapreduce.v1.TaskProgress\"S\n\x0cTaskProgress\x12,\n\x07\x61ttempt\x18\x01 \x01(\x0b\x32\x1b.mapreduce.v1.TaskAttemptId\x12\x15\n\rfraction_done\x18\x02 \x01(\x02\"\x83\x01\n\x11HeartbeatResponse\x12+\n\x06\x63\x61ncel\x18\x01 \x03(\x0b\x32\x1b.mapreduce.v1.TaskAttemptId\x12\x12\n\nreregister\x18\x02 \x01(\x08\x12-\n\x0b\x61\x63tive_jobs\x18\x03 \x01(\x0b\x32\x18.mapreduce.v1.ActiveJobs\"\x1d\n\nActiveJobs\x12\x0f\n\x07job_ids\x18\x01 \x03(\t\"6\n\x10SubmitJobRequest\x12\"\n\x03job\x18\x01 \x01(\x0b\x32\x15.mapreduce.v1.JobSpec\"#\n\x11SubmitJobResponse\x12\x0e\n\x06job_id\x18\x01 \x01(\t\"%\n\x13GetJobStatusRequest\x12\x0e\n\x06job_id\x18\x01 \x01(\t\"\xc5\x03\n\x14GetJobStatusResponse\x12\x0e\n\x06job_id\x18\x01 \x01(\t\x12%\n\x05state\x18\x02 \x01(\x0e\x32\x16.mapreduce.v1.JobState\x12\x17\n\x0fmap_tasks_total\x18\x03 \x01(\r\x12\x1b\n\x13map_tasks_completed\x18\x04 \x01(\r\x12\x1a\n\x12reduce_tasks_total\x18\x05 \x01(\r\x12\x1e\n\x16reduce_tasks_completed\x18\x06 \x01(\r\x12(\n\x08\x63ounters\x18\x07 \x01(\x0b\x32\x16.mapreduce.v1.Counters\x12\r\n\x05\x65rror\x18\x08 \x01(\t\x12\x1c\n\x14map_tasks_host_local\x18\t \x01(\r\x12\x1c\n\x14map_tasks_zone_local\x18\n \x01(\r\x12\x30\n\x0csubmitted_at\x18\x0b \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12/\n\x0b\x66inished_at\x18\x0c \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12\x17\n\x0f\x62\x61\x63kup_attempts\x18\r \x01(\r\x12\x13\n\x0b\x62\x61\x63kup_wins\x18\x0e \x01(\r\"\"\n\x10\x43\x61ncelJobRequest\x12\x0e\n\x06job_id\x18\x01 \x01(\t\"G\n\x11\x43\x61ncelJobResponse\x12\x32\n\x06status\x18\x01 \x01(\x0b\x32\".mapreduce.v1.GetJobStatusResponse\"\x11\n\x0fListJobsRequest\":\n\x10ListJobsResponse\x12&\n\x04jobs\x18\x01 \x03(\x0b\x32\x18.mapreduce.v1.JobSummary\"a\n\nJobSummary\x12\x32\n\x06status\x18\x01 \x01(\x0b\x32\".mapreduce.v1.GetJobStatusResponse\x12\x0f\n\x07program\x18\x02 \x01(\t\x12\x0e\n\x06output\x18\x03 \x01(\t*\xb3\x01\n\x08JobState\x12\x19\n\x15JOB_STATE_UNSPECIFIED\x10\x00\x12\x15\n\x11JOB_STATE_PENDING\x10\x01\x12\x15\n\x11JOB_STATE_MAPPING\x10\x02\x12\x16\n\x12JOB_STATE_REDUCING\x10\x03\x12\x17\n\x13JOB_STATE_SUCCEEDED\x10\x04\x12\x14\n\x10JOB_STATE_FAILED\x10\x05\x12\x17\n\x13JOB_STATE_CANCELLED\x10\x06\x32\xa2\x05\n\x12\x43oordinatorService\x12[\n\x0eRegisterWorker\x12#.mapreduce.v1.RegisterWorkerRequest\x1a$.mapreduce.v1.RegisterWorkerResponse\x12R\n\x0bRequestTask\x12 .mapreduce.v1.RequestTaskRequest\x1a!.mapreduce.v1.RequestTaskResponse\x12O\n\nReportTask\x12\x1f.mapreduce.v1.ReportTaskRequest\x1a .mapreduce.v1.ReportTaskResponse\x12L\n\tHeartbeat\x12\x1e.mapreduce.v1.HeartbeatRequest\x1a\x1f.mapreduce.v1.HeartbeatResponse\x12L\n\tSubmitJob\x12\x1e.mapreduce.v1.SubmitJobRequest\x1a\x1f.mapreduce.v1.SubmitJobResponse\x12U\n\x0cGetJobStatus\x12!.mapreduce.v1.GetJobStatusRequest\x1a\".mapreduce.v1.GetJobStatusResponse\x12L\n\tCancelJob\x12\x1e.mapreduce.v1.CancelJobRequest\x1a\x1f.mapreduce.v1.CancelJobResponse\x12I\n\x08ListJobs\x12\x1d.mapreduce.v1.ListJobsRequest\x1a\x1e.mapreduce.v1.ListJobsResponseBGZEgithub.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1;mapreducev1b\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x1emapreduce/v1/coordinator.proto\x12\x0cmapreduce.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x18mapreduce/v1/types.proto\"A\n\x15RegisterWorkerRequest\x12(\n\x06worker\x18\x01 \x01(\x0b\x32\x18.mapreduce.v1.WorkerInfo\"b\n\x16RegisterWorkerResponse\x12\x11\n\tworker_id\x18\x01 \x01(\t\x12\x35\n\x12heartbeat_interval\x18\x02 \x01(\x0b\x32\x19.google.protobuf.Duration\"7\n\x12RequestTaskRequest\x12\x11\n\tworker_id\x18\x01 \x01(\t\x12\x0e\n\x06paused\x18\x02 \x01(\x08\"\xe5\x01\n\x13RequestTaskResponse\x12)\n\x08map_task\x18\x01 \x01(\x0b\x32\x15.mapreduce.v1.MapTaskH\x00\x12/\n\x0breduce_task\x18\x02 \x01(\x0b\x32\x18.mapreduce.v1.ReduceTaskH\x00\x12-\n\x04wait\x18\x03 \x01(\x0b\x32\x1d.mapreduce.v1.WaitInstructionH\x00\x12\x35\n\x08shutdown\x18\x04 \x01(\x0b\x32!.mapreduce.v1.ShutdownInstructionH\x00\x42\x0c\n\nassignment\"\x9a\x01\n\x07MapTask\x12,\n\x07\x61ttempt\x18\x01 \x01(\x0b\x32\x1b.mapreduce.v1.TaskAttemptId\x12\"\n\x03job\x18\x02 \x01(\x0b\x32\x15.mapreduce.v1.JobSpec\x12\'\n\x05split\x18\x03 \x01(\x0b\x32\x18.mapreduce.v1.InputSplit\x12\x14\n\x0cskip_records\x18\x04 \x03(\x04\"\xa6\x01\n\nReduceTask\x12,\n\x07\x61ttempt\x18\x01 \x01(\x0b\x32\x1b.mapreduce.v1.TaskAttemptId\x12\"\n\x03job\x18\x02 \x01(\x0b\x32\x15.mapreduce.v1.JobSpec\x12\x30\n\x07sources\x18\x03 \x03(\x0b\x32\x1f.mapreduce.v1.PartitionLocation\x12\x14\n\x0cskip_records\x18\x04 \x03(\x04\"A\n\x0fWaitInstruction\x12.\n\x0bretry_after\x18\x01 \x01(\x0b\x32\x19.google.protobuf.Duration\"\x15\n\x13ShutdownInstruction\"\xc8\x01\n\x11ReportTaskRequest\x12\x11\n\tworker_id\x18\x01 \x01(\t\x12,\n\x07\x61ttempt\x18\x02 \x01(\x0b\x32\x1b.mapreduce.v1.TaskAttemptId\x12,\n\x07success\x18\x03 \x01(\x0b\x32\x19.mapreduce.v1.TaskSuccessH\x00\x12,\n\x07\x66\x61ilure\x18\x04 \x01(\x0b\x32\x19.mapreduce.v1.TaskFailureH\x00\x12\x0b\n\x03log\x18\x05 \x01(\tB\t\n\x07outcome\"i\n\x0bTaskSuccess\x12\x30\n\x07outputs\x18\x01 \x03(\x0b\x32\x1f.mapreduce.v1.PartitionLocation\x12(\n\x08\x63ounters\x18\x02 \x01(\x0b\x32\x16.mapreduce.v1.Counters\"\x91\x01\n\x0bTaskFailure\x12\x0f\n\x07message\x18\x01 \x01(\t\x12\x1a\n\rfailed_record\x18\x02 \x01(\x04H\x00\x88\x01\x01\x12\x34\n\x0blost_output\x18\x03 \x01(\x0b\x32\x1f.mapreduce.v1.PartitionLocation\x12\r\n\x05\x66\x61tal\x18\x04 \x01(\x08\x42\x10\n\x0e_failed_record\"&\n\x12ReportTaskResponse\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\"R\n\x10HeartbeatRequest\x12\x11\n\tworker_id\x18\x01 \x01(\t\x12+\n\x07running\x18\x02 \x03(\x0b\x32\x1a.mapreduce.v1.TaskProgress\"S\n\x0cTaskProgress\x12,\n\x07\x61ttempt\x18\x01 \x01(\x0b\x32\x1b.mapreduce.v1.TaskAttemptId\x12\x15\n\rfraction_done\x18\x02 \x01(\x02\"\x83\x01\n\x11HeartbeatResponse\x12+\n\x06\x63\x61ncel\x18\x01 \x03(\x0b\x32\x1b.mapreduce.v1.TaskAttemptId\x12\x12\n\nreregister\x18\x02 \x01(\x08\x12-\n\x0b\x61\x63tive_jobs\x18\x03 \x01(\x0b\x32\x18.mapreduce.v1.ActiveJobs\"\x1d\n\nActiveJobs\x12\x0f\n\x07job_ids\x18\x01 \x03(\t\"6\n\x10SubmitJobRequest\x12\"\n\x03job\x18\x01 \x01(\x0b\x32\x15.mapreduce.v1.JobSpec\"#\n\x11SubmitJobResponse\x12\x0e\n\x06job_id\x18\x01 \x01(\t\"%\n\x13GetJobStatusRequest\x12\x0e\n\x06job_id\x18\x01 \x01(\t\"\xc5\x03\n\x14GetJobStatusResponse\x12\x0e\n\x06job_id\x18\x01 \x01(\t\x12%\n\x05state\x18\x02 \x01(\x0e\x32\x16.mapreduce.v1.JobState\x12\x17\n\x0fmap_tasks_total\x18\x03 \x01(\r\x12\x1b\n\x13map_tasks_completed\x18\x04 \x01(\r\x12\x1a\n\x12reduce_tasks_total\x18\x05 \x01(\r\x12\x1e\n\x16reduce_tasks_completed\x18\x06 \x01(\r\x12(\n\x08\x63ounters\x18\x07 \x01(\x0b\x32\x16.mapreduce.v1.Counters\x12\r\n\x05\x65rror\x18\x08 \x01(\t\x12\x1c\n\x14map_tasks_host_local\x18\t \x01(\r\x12\x1c\n\x14map_tasks_zone_local\x18\n \x01(\r\x12\x30\n\x0csubmitted_at\x18\x0b \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12/\n\x0b\x66inished_at\x18\x0c \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12\x17\n\x0f\x62\x61\x63kup_attempts\x18\r \x01(\r\x12\x13\n\x0b\x62\x61\x63kup_wins\x18\x0e \x01(\r\"\"\n\x10\x43\x61ncelJobRequest\x12\x0e\n\x06job_id\x18\x01 \x01(\t\"G\n\x11\x43\x61ncelJobResponse\x12\x32\n\x06status\x18\x01 \x01(\x0b\x32\".mapreduce.v1.GetJobStatusResponse\"\x11\n\x0fListJobsRequest\":\n\x10ListJobsResponse\x12&\n\x04jobs\x18\x01 \x03(\x0b\x32\x18.mapreduce.v1.JobSummary\"s\n\nJobSummary\x12\x32\n\x06status\x18\x01 \x01(\x0b\x32\".mapreduce.v1.GetJobStatusResponse\x12\x0f\n\x07program\x18\x02 \x01(\t\x12\x0e\n\x06output\x18\x03 \x01(\t\x12\x10\n\x08priority\x18\x04 \x01(\x05\"\'\n\x15GetJobAttemptsRequest\x12\x0e\n\x06job_id\x18\x01 \x01(\t\"D\n\x16GetJobAttemptsResponse\x12*\n\x08\x61ttempts\x18\x01 \x03(\x0b\x32\x18.mapreduce.v1.JobAttempt\"\x80\x02\n\nJobAttempt\x12$\n\x04kind\x18\x01 \x01(\x0e\x32\x16.mapreduce.v1.TaskKind\x12\r\n\x05index\x18\x02 \x01(\r\x12\x0f\n\x07\x61ttempt\x18\x03 \x01(\r\x12\x11\n\tworker_id\x18\x04 \x01(\t\x12.\n\nstarted_at\x18\x05 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12,\n\x08\x65nded_at\x18\x06 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\x12\x0e\n\x06\x62\x61\x63kup\x18\x07 \x01(\x08\x12\x0f\n\x07outcome\x18\x08 \x01(\t\x12\r\n\x05\x65rror\x18\t \x01(\t\x12\x0b\n\x03log\x18\n \x01(\t*\xb3\x01\n\x08JobState\x12\x19\n\x15JOB_STATE_UNSPECIFIED\x10\x00\x12\x15\n\x11JOB_STATE_PENDING\x10\x01\x12\x15\n\x11JOB_STATE_MAPPING\x10\x02\x12\x16\n\x12JOB_STATE_REDUCING\x10\x03\x12\x17\n\x13JOB_STATE_SUCCEEDED\x10\x04\x12\x14\n\x10JOB_STATE_FAILED\x10\x05\x12\x17\n\x13JOB_STATE_CANCELLED\x10\x06\x32\xff\x05\n\x12\x43oordinatorService\x12[\n\x0eRegisterWorker\x12#.mapreduce.v1.RegisterWorkerRequest\x1a$.mapreduce.v1.RegisterWorkerResponse\x12R\n\x0bRequestTask\x12 .mapreduce.v1.RequestTaskRequest\x1a!.mapreduce.v1.RequestTaskResponse\x12O\n\nReportTask\x12\x1f.mapreduce.v1.ReportTaskRequest\x1a .mapreduce.v1.ReportTaskResponse\x12L\n\tHeartbeat\x12\x1e.mapreduce.v1.HeartbeatRequest\x1a\x1f.mapreduce.v1.HeartbeatResponse\x12L\n\tSubmitJob\x12\x1e.mapreduce.v1.SubmitJobRequest\x1a\x1f.mapreduce.v1.SubmitJobResponse\x12U\n\x0cGetJobStatus\x12!.mapreduce.v1.GetJobStatusRequest\x1a\".mapreduce.v1.GetJobStatusResponse\x12L\n\tCancelJob\x12\x1e.mapreduce.v1.CancelJobRequest\x1a\x1f.mapreduce.v1.CancelJobResponse\x12I\n\x08ListJobs\x12\x1d.mapreduce.v1.ListJobsRequest\x1a\x1e.mapreduce.v1.ListJobsResponse\x12[\n\x0eGetJobAttempts\x12#.mapreduce.v1.GetJobAttemptsRequest\x1a$.mapreduce.v1.GetJobAttemptsResponseBGZEgithub.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1;mapreducev1b\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -35,8 +35,8 @@ _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'mapreduce.v1.coordinator_pb
 if not _descriptor._USE_C_DESCRIPTORS:
   _globals['DESCRIPTOR']._loaded_options = None
   _globals['DESCRIPTOR']._serialized_options = b'ZEgithub.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1;mapreducev1'
-  _globals['_JOBSTATE']._serialized_start=2706
-  _globals['_JOBSTATE']._serialized_end=2885
+  _globals['_JOBSTATE']._serialized_start=3107
+  _globals['_JOBSTATE']._serialized_end=3286
   _globals['_REGISTERWORKERREQUEST']._serialized_start=139
   _globals['_REGISTERWORKERREQUEST']._serialized_end=204
   _globals['_REGISTERWORKERRESPONSE']._serialized_start=206
@@ -54,39 +54,45 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_SHUTDOWNINSTRUCTION']._serialized_start=988
   _globals['_SHUTDOWNINSTRUCTION']._serialized_end=1009
   _globals['_REPORTTASKREQUEST']._serialized_start=1012
-  _globals['_REPORTTASKREQUEST']._serialized_end=1199
-  _globals['_TASKSUCCESS']._serialized_start=1201
-  _globals['_TASKSUCCESS']._serialized_end=1306
-  _globals['_TASKFAILURE']._serialized_start=1309
-  _globals['_TASKFAILURE']._serialized_end=1454
-  _globals['_REPORTTASKRESPONSE']._serialized_start=1456
-  _globals['_REPORTTASKRESPONSE']._serialized_end=1494
-  _globals['_HEARTBEATREQUEST']._serialized_start=1496
-  _globals['_HEARTBEATREQUEST']._serialized_end=1578
-  _globals['_TASKPROGRESS']._serialized_start=1580
-  _globals['_TASKPROGRESS']._serialized_end=1663
-  _globals['_HEARTBEATRESPONSE']._serialized_start=1666
-  _globals['_HEARTBEATRESPONSE']._serialized_end=1797
-  _globals['_ACTIVEJOBS']._serialized_start=1799
-  _globals['_ACTIVEJOBS']._serialized_end=1828
-  _globals['_SUBMITJOBREQUEST']._serialized_start=1830
-  _globals['_SUBMITJOBREQUEST']._serialized_end=1884
-  _globals['_SUBMITJOBRESPONSE']._serialized_start=1886
-  _globals['_SUBMITJOBRESPONSE']._serialized_end=1921
-  _globals['_GETJOBSTATUSREQUEST']._serialized_start=1923
-  _globals['_GETJOBSTATUSREQUEST']._serialized_end=1960
-  _globals['_GETJOBSTATUSRESPONSE']._serialized_start=1963
-  _globals['_GETJOBSTATUSRESPONSE']._serialized_end=2416
-  _globals['_CANCELJOBREQUEST']._serialized_start=2418
-  _globals['_CANCELJOBREQUEST']._serialized_end=2452
-  _globals['_CANCELJOBRESPONSE']._serialized_start=2454
-  _globals['_CANCELJOBRESPONSE']._serialized_end=2525
-  _globals['_LISTJOBSREQUEST']._serialized_start=2527
-  _globals['_LISTJOBSREQUEST']._serialized_end=2544
-  _globals['_LISTJOBSRESPONSE']._serialized_start=2546
-  _globals['_LISTJOBSRESPONSE']._serialized_end=2604
-  _globals['_JOBSUMMARY']._serialized_start=2606
-  _globals['_JOBSUMMARY']._serialized_end=2703
-  _globals['_COORDINATORSERVICE']._serialized_start=2888
-  _globals['_COORDINATORSERVICE']._serialized_end=3562
+  _globals['_REPORTTASKREQUEST']._serialized_end=1212
+  _globals['_TASKSUCCESS']._serialized_start=1214
+  _globals['_TASKSUCCESS']._serialized_end=1319
+  _globals['_TASKFAILURE']._serialized_start=1322
+  _globals['_TASKFAILURE']._serialized_end=1467
+  _globals['_REPORTTASKRESPONSE']._serialized_start=1469
+  _globals['_REPORTTASKRESPONSE']._serialized_end=1507
+  _globals['_HEARTBEATREQUEST']._serialized_start=1509
+  _globals['_HEARTBEATREQUEST']._serialized_end=1591
+  _globals['_TASKPROGRESS']._serialized_start=1593
+  _globals['_TASKPROGRESS']._serialized_end=1676
+  _globals['_HEARTBEATRESPONSE']._serialized_start=1679
+  _globals['_HEARTBEATRESPONSE']._serialized_end=1810
+  _globals['_ACTIVEJOBS']._serialized_start=1812
+  _globals['_ACTIVEJOBS']._serialized_end=1841
+  _globals['_SUBMITJOBREQUEST']._serialized_start=1843
+  _globals['_SUBMITJOBREQUEST']._serialized_end=1897
+  _globals['_SUBMITJOBRESPONSE']._serialized_start=1899
+  _globals['_SUBMITJOBRESPONSE']._serialized_end=1934
+  _globals['_GETJOBSTATUSREQUEST']._serialized_start=1936
+  _globals['_GETJOBSTATUSREQUEST']._serialized_end=1973
+  _globals['_GETJOBSTATUSRESPONSE']._serialized_start=1976
+  _globals['_GETJOBSTATUSRESPONSE']._serialized_end=2429
+  _globals['_CANCELJOBREQUEST']._serialized_start=2431
+  _globals['_CANCELJOBREQUEST']._serialized_end=2465
+  _globals['_CANCELJOBRESPONSE']._serialized_start=2467
+  _globals['_CANCELJOBRESPONSE']._serialized_end=2538
+  _globals['_LISTJOBSREQUEST']._serialized_start=2540
+  _globals['_LISTJOBSREQUEST']._serialized_end=2557
+  _globals['_LISTJOBSRESPONSE']._serialized_start=2559
+  _globals['_LISTJOBSRESPONSE']._serialized_end=2617
+  _globals['_JOBSUMMARY']._serialized_start=2619
+  _globals['_JOBSUMMARY']._serialized_end=2734
+  _globals['_GETJOBATTEMPTSREQUEST']._serialized_start=2736
+  _globals['_GETJOBATTEMPTSREQUEST']._serialized_end=2775
+  _globals['_GETJOBATTEMPTSRESPONSE']._serialized_start=2777
+  _globals['_GETJOBATTEMPTSRESPONSE']._serialized_end=2845
+  _globals['_JOBATTEMPT']._serialized_start=2848
+  _globals['_JOBATTEMPT']._serialized_end=3104
+  _globals['_COORDINATORSERVICE']._serialized_start=3289
+  _globals['_COORDINATORSERVICE']._serialized_end=4056
 # @@protoc_insertion_point(module_scope)
