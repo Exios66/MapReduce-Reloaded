@@ -158,7 +158,7 @@ Notes on the table:
 | Service | Effect | How it comes back |
 | --- | --- | --- |
 | `coordinator` | No new tasks and no status page. Workers keep trying and register again. Without `-data-dir` the job would be lost; with it, a restarted coordinator replays `/out/wal`, keeps finished tasks and resumes the job (`make e2e` kills and restarts it to check this). A clean `docker compose stop` also tells the workers to exit; a crash or `docker kill` does not | `docker start` after a crash or `docker kill`. A clean stop, `docker restart` included, also ends the workers, which have no restart policy, so run `make cluster-up` then |
-| `worker` | After 10 s without a heartbeat the coordinator declares it dead. Its running tasks, and its finished map tasks, whose output was on its disk, run again on the others. E3 measured the cost ([bench/README.md](../bench/README.md#e3-losing-a-worker)). The job finishes on three workers | Compose has no restart policy here, so it stays down until `make cluster-up` or `docker start` |
+| `worker` | After 10 s without a heartbeat the coordinator declares it dead. Its running tasks, and its finished map tasks, whose output was on its disk, run again on the others (a job submitted with `-shuffle storage` keeps its finished map tasks). E3 measured the cost ([bench/README.md](../bench/README.md#e3-losing-a-worker)). The job finishes on three workers | Compose has no restart policy here, so it stays down until `make cluster-up` or `docker start` |
 | `mr` | Nothing: it is a short-lived command | `run --rm` starts a new one |
 | `s3` | Jobs that use `s3://` paths fail. Jobs on `/data` paths are not affected | `docker start`, or `make e2e-s3` |
 | `prometheus` | The coordinator, the workers and jobs are not affected. Metric history stops, and Grafana shows nothing | `make monitoring-up` |
@@ -166,7 +166,7 @@ Notes on the table:
 
 ### Override files
 
-Three small files in `deploy/compose/` change one setting and are merged
+Four small files in `deploy/compose/` change a few settings and are merged
 over `compose.yaml` with another `-f`:
 
 - [`backups-off.yaml`](../deploy/compose/backups-off.yaml) starts the
@@ -176,6 +176,9 @@ over `compose.yaml` with another `-f`:
   for experiment E7.
 - [`soak.yaml`](../deploy/compose/soak.yaml) lowers each worker to
   `mem_limit: 256m`, for `make soak`.
+- [`python-workers.yaml`](../deploy/compose/python-workers.yaml) replaces two
+  of the four Go workers with a second service, `python-worker`, which has an
+  image of its own ([interoperability](interop.md#run-a-mixed-cluster)).
 
 A merge replaces a key's value, so the first two repeat the coordinator's
 whole `command`. `make check` and `make e2e` use none of them.
@@ -189,7 +192,7 @@ workers call `coordinator:7070`, Prometheus calls `coordinator:8080` and
 
 | Port | Where | Protocol | Published on the host? |
 | --- | --- | --- | --- |
-| 7070 | coordinator | gRPC: `SubmitJob`, `GetJobStatus`, and the workers' four calls | `127.0.0.1:18770` |
+| 7070 | coordinator | gRPC: `SubmitJob`, `GetJobStatus`, `CancelJob`, `ListJobs`, and the workers' four calls | `127.0.0.1:18770` |
 | 8080 | coordinator | HTTP: status page, `/metrics` | `127.0.0.1:18780` |
 | 7071 | each worker | gRPC: `ShuffleService.FetchPartition` | no |
 | 8081 | each worker | HTTP: `/metrics` | no |

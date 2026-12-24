@@ -4,7 +4,7 @@ go/cmd/coordinator, with the same flags:
     python -m mapreduce_reloaded.coordinator [-addr :7070] [-http :8080]
         [-data-dir dir] [-backups=false] [-speculation paper|late|off]
         [-keep-jobs n] [-max-task-failures n]
-        [-log-format text|json]
+        [-log-format text|json] [-log-level debug|info|warn|error]
 
 It runs until interrupted or terminated, then tells workers to exit. With
 -data-dir it logs every decision there, and a restarted coordinator resumes
@@ -17,7 +17,6 @@ and 1 for any other error.
 
 import argparse
 import fcntl
-import json
 import logging
 import os
 import signal
@@ -26,7 +25,6 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
 
 from mapreduce_reloaded.coordinator import statusweb
 from mapreduce_reloaded.coordinator.recover import recover
@@ -40,6 +38,8 @@ from mapreduce_reloaded.coordinator.server import (
     valid_speculation,
 )
 from mapreduce_reloaded.coordinator.tasktable import SKIP_AFTER
+from mapreduce_reloaded.logs import FORMATS, LEVELS, setup_logs
+from mapreduce_reloaded.net import grpc_address, http_address
 
 log = logging.getLogger("mapreduce_reloaded.coordinator")
 
@@ -60,6 +60,7 @@ class Options:
     max_task_failures: int = 8
     log_format: str = "text"
     speculation: str = ""
+    log_level: str = "info"
 
 
 def _bool(v: str) -> bool:
@@ -124,6 +125,12 @@ def parse(args: list[str]) -> Options:
     p.add_argument(
         "-log-format", "--log-format", default=d.log_format, help="log format: text or json"
     )
+    p.add_argument(
+        "-log-level",
+        "--log-level",
+        default=d.log_level,
+        help="lowest level to log: debug, info, warn or error",
+    )
     a = p.parse_args(args)
     o = Options(
         a.addr,
@@ -134,6 +141,7 @@ def parse(args: list[str]) -> Options:
         a.max_task_failures,
         a.log_format,
         a.speculation,
+        a.log_level,
     )
     if not valid_speculation(o.speculation):
         p.error(f'-speculation is "{o.speculation}"; it must be paper, late or off')
@@ -147,8 +155,10 @@ def parse(args: list[str]) -> Options:
             f"-max-task-failures is {o.max_task_failures}; "
             f"it must be 0 (no limit) or more than {SKIP_AFTER}"
         )
-    if o.log_format not in ("text", "json"):
+    if o.log_format not in FORMATS:
         p.error(f"log format {o.log_format!r} is not text or json")
+    if o.log_level not in LEVELS:
+        p.error(f"log level {o.log_level!r} is not debug, info, warn or error")
     return o
 
 
@@ -163,70 +173,6 @@ def config(o: Options) -> Config:
         keep_jobs=o.keep_jobs,
         max_task_failures=o.max_task_failures,
     )
-
-
-def grpc_address(addr: str) -> str:
-    """Turns a Go listen address such as ":7070", every interface, into
-    gRPC's "[::]:7070"; other addresses are unchanged."""
-    return "[::]" + addr if addr.startswith(":") else addr
-
-
-def http_address(addr: str) -> tuple[str, int]:
-    """Splits a Go listen address such as ":8080" or "127.0.0.1:0" into a
-    host and a port; an empty host means every interface. Removes brackets
-    around an IPv6 host. Raises ValueError if the port is missing or cannot
-    be parsed as an integer; port ranges are not checked here."""
-    host, _, port = addr.rpartition(":")
-    return host.strip("[]"), int(port)
-
-
-# slog's names of the levels Python has.
-_LEVELS = {"WARNING": "WARN", "CRITICAL": "ERROR"}
-
-
-def _slog(record: logging.LogRecord) -> dict[str, str]:
-    """Returns record's time, level and message as slog writes them: the
-    time in RFC 3339 with milliseconds and the zone's offset, and the
-    level with WARNING mapped to WARN and CRITICAL to ERROR. Other level
-    names are unchanged."""
-    at = datetime.fromtimestamp(record.created).astimezone().isoformat(timespec="milliseconds")
-    level = _LEVELS.get(record.levelname, record.levelname)
-    return {"time": at.replace("+00:00", "Z"), "level": level, "msg": record.getMessage()}
-
-
-def _logfmt(v: str) -> str:
-    """Quotes v as slog's text handler does, if it is empty or has a space,
-    '=', '"' or a character that does not print."""
-    if v and not any(c in '="' or c.isspace() or not c.isprintable() for c in v):
-        return v
-    return json.dumps(v, ensure_ascii=False)
-
-
-class _Text(logging.Formatter):
-    """Writes each record as one line of key=value pairs, as slog's text handler."""
-
-    def format(self, record: logging.LogRecord) -> str:
-        """Returns the record's time, level and message as key=value text."""
-        return " ".join(f"{k}={_logfmt(v)}" for k, v in _slog(record).items())
-
-
-class _JSON(logging.Formatter):
-    """Writes each record as one JSON object, as slog's JSON handler."""
-
-    def format(self, record: logging.LogRecord) -> str:
-        """Returns the record's time, level and message as a JSON object."""
-        return json.dumps(_slog(record))
-
-
-def setup_logs(fmt: str, stream=None):
-    """Replaces the package logger's handlers and sets its level to INFO.
-    Sends logs to stream (stderr by default), using JSON when fmt is "json"
-    and text otherwise."""
-    h = logging.StreamHandler(stream or sys.stderr)
-    h.setFormatter(_JSON() if fmt == "json" else _Text())
-    root = logging.getLogger("mapreduce_reloaded")
-    root.handlers[:] = [h]
-    root.setLevel(logging.INFO)
 
 
 def lock(data_dir: str):
@@ -314,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
     with status 2 for bad flags or 0 for help. Raises ValueError outside the
     main thread. Leaves logging and signal handlers installed."""
     o = parse(sys.argv[1:] if argv is None else argv)
-    setup_logs(o.log_format)
+    setup_logs(o.log_format, level=o.log_level)
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())

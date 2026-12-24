@@ -29,7 +29,9 @@ import (
 	"github.com/exios66/mapreduce-reloaded/go/internal/local"
 	"github.com/exios66/mapreduce-reloaded/go/internal/shuffle"
 	"github.com/exios66/mapreduce-reloaded/go/internal/split"
+	"github.com/exios66/mapreduce-reloaded/go/internal/storage"
 	"github.com/exios66/mapreduce-reloaded/go/internal/task"
+	"github.com/exios66/mapreduce-reloaded/go/internal/wire"
 	"github.com/exios66/mapreduce-reloaded/go/internal/worker"
 	"github.com/exios66/mapreduce-reloaded/go/pkg/api"
 )
@@ -245,21 +247,51 @@ func (c *cluster) start() {
 }
 
 // submit submits program over the corpus with about 7 map tasks and 4
-// reduce tasks, and returns the job ID.
-func (c *cluster) submit(program string) string {
+// reduce tasks, after change, if given, has changed the job, and returns the
+// job ID.
+func (c *cluster) submit(program string, change ...func(*pb.JobSpec)) string {
 	c.t.Helper()
 	splitSize, err := split.SizeFor(c.t.Context(), inputs, 7)
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	sub, err := c.client.SubmitJob(c.ctx, &pb.SubmitJobRequest{Job: &pb.JobSpec{
+	spec := &pb.JobSpec{
 		Program: program, Inputs: inputs, Output: c.output(),
 		SplitSizeBytes: splitSize, NumReduceTasks: 4, UseCombiner: true,
-	}})
+	}
+	for _, f := range change {
+		f(spec)
+	}
+	sub, err := c.client.SubmitJob(c.ctx, &pb.SubmitJobRequest{Job: spec})
 	if err != nil {
 		c.t.Fatal(err)
 	}
 	return sub.GetJobId()
+}
+
+// toStorage makes a job write its map output to shared storage (ADR 0026).
+func toStorage(spec *pb.JobSpec) { spec.Shuffle = wire.ShuffleStorage }
+
+// storedFiles returns the map output files in the shared storage of a job
+// that writes to output.
+func storedFiles(t *testing.T, output string) []string {
+	t.Helper()
+	files, err := storage.List(t.Context(), storage.Join(output, task.TempDir, "map-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// mapAttempts returns how many map attempts job has started.
+func (c *cluster) mapAttempts(job string) int {
+	n := 0
+	for _, a := range c.srv.Status().Attempts[job] {
+		if a.Kind == pb.TaskKind_TASK_KIND_MAP {
+			n++
+		}
+	}
+	return n
 }
 
 func (c *cluster) output() string { return filepath.Join(c.workDir, "out") }
@@ -513,6 +545,57 @@ func TestClusterSurvivesWorkerLoss(t *testing.T) {
 	})
 }
 
+// With map output in shared storage, the death of the worker that ran every
+// map task costs none of them (ADR 0026): only its running reduce task is
+// done again.
+func TestClusterStorageShuffleSurvivesWorkerLoss(t *testing.T) {
+	c := newCluster(t)
+	job := c.submit("test.hang-reduce", toStorage)
+	kill := c.addWorker()
+	<-reduceStuck // every map task is done
+	if files := c.mapFiles(job); len(files) != 0 {
+		t.Errorf("map output on the worker's disk: %v", files)
+	}
+	kill()
+	c.addWorker()
+	status := c.wait(job)
+	assertGolden(t, c.output())
+	assertMapOutputRecords(t, status)
+	if got, want := c.mapAttempts(job), int(status.GetMapTasksTotal()); got != want {
+		t.Errorf("%d map attempts for %d map tasks; a worker's death must not lose stored output", got, want)
+	}
+}
+
+// A reduce task that finds a map output gone from shared storage, or
+// damaged there, has its map task run again.
+func TestClusterReRunsLostStoredOutput(t *testing.T) {
+	for name, harm := range map[string]func(string) error{
+		"gone":    os.Remove,
+		"damaged": func(f string) error { return os.WriteFile(f, []byte("not an mrkv file at all"), 0o644) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCluster(t, steadyWorkers)
+			job := c.submit("test.pause-reduce", toStorage)
+			c.addWorker()
+			<-reduceStuck // every map task is done
+			files := storedFiles(t, c.output())
+			if len(files) == 0 {
+				t.Fatal("no map output in shared storage")
+			}
+			if err := harm(files[len(files)-1]); err != nil { // of the last map and reduce tasks
+				t.Fatal(err)
+			}
+			resume <- struct{}{}
+			status := c.wait(job)
+			assertGolden(t, c.output())
+			assertMapOutputRecords(t, status)
+			if got, want := c.mapAttempts(job), int(status.GetMapTasksTotal())+1; got != want {
+				t.Errorf("%d map attempts, want %d: one more than the map tasks", got, want)
+			}
+		})
+	}
+}
+
 // A task stuck on a slow worker is finished by a backup attempt on another,
 // while the slow one is still running (§3.6).
 func TestClusterBackupTasks(t *testing.T) {
@@ -638,12 +721,18 @@ func TestClusterSurvivesReportForUnknownJob(t *testing.T) {
 	}
 }
 
-func TestClusterReregistersAfterInternal(t *testing.T) {
+func TestClusterReregistersAfterInternal(t *testing.T) { testReregisters(t, false) }
+
+// A Python coordinator that stops cancels the calls in progress.
+func TestClusterReregistersAfterCanceled(t *testing.T) { testReregisters(t, true) }
+
+func testReregisters(t *testing.T, canceled bool) {
 	// A 5 s timeout, so that a heartbeat delayed on a loaded runner does not
 	// make the coordinator forget the worker and cost it a third registration.
 	c := newCluster(t, func(cfg *coordinator.Config) { cfg.WorkerTimeout = 5 * time.Second })
 	job := c.submit("wordcount")
 	c.addWorker()
+	c.gates[0].canceled.Store(canceled)
 	c.gates[0].fail.Store(1)
 	c.wait(job)
 	assertGolden(t, c.output())

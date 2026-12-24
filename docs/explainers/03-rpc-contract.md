@@ -74,6 +74,9 @@ A worker's life:
    the worker to `reregister`.
 6. **`SubmitJob` / `GetJobStatus`**: the client's side, to start a job and
    check on it.
+7. **`CancelJob` / `ListJobs`**: also the client's, to stop the running job
+   and to see every job the coordinator remembers
+   ([ADR 0028](../design/0028-cancel-and-list-jobs.md)).
 
 **Workers pull work; the coordinator never calls a worker.** This keeps the
 coordinator simple and works through firewalls and container networks.

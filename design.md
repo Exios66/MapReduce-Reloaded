@@ -87,10 +87,11 @@ static binary makes a small distroless image. Job files are Go too, so users
 write the same API the built-in programs use.
 
 Python 3.11+ is a second, reference implementation of the API, the file
-format, the partition hash and local mode, with a coordinator server. It
-checks the shared contract byte for byte. It does not run in the Compose
-cluster, whose image holds only Go binaries; its coordinator is tested with
-Go workers (`make py-e2e`). The
+format, the partition hash and local mode, with a coordinator server and a
+worker. It checks the shared contract byte for byte, and `make py-e2e` runs
+mixes of both languages' coordinators and workers
+([interoperability](docs/interop.md)). The Compose cluster runs Go only,
+unless an override adds Python workers. The
 [language choice](docs/language-choice.md) gives the argument, the evidence
 and the costs ([ADR 0001](docs/design/0001-languages-and-shared-contract.md)).
 
@@ -359,10 +360,11 @@ four engineering practices:
   cluster (§4.7).
 - **Python reference** (`python/mapreduce_reloaded`). A second implementation
   of the API, splitting, partition hash, sort, combiner, file format,
-  local mode, and a coordinator server (`python/mapreduce_reloaded/coordinator/`)
-  that runs Go workers (see `make py-e2e` and the
-  [Python coordinator explainer](docs/explainers/25-python-coordinator.md)).
-  There is no Python worker yet. It shares the proto contract and the MRKV
+  local mode, a coordinator server (`python/mapreduce_reloaded/coordinator/`,
+  [explainer](docs/explainers/25-python-coordinator.md)) and a worker
+  (`python/mapreduce_reloaded/worker/`,
+  [explainer](docs/explainers/26-python-worker.md)). Each works with the Go
+  ones ([interoperability](docs/interop.md)). It shares the proto contract and the MRKV
   format with Go ([ADR 0001](docs/design/0001-languages-and-shared-contract.md)).
 - **Containers** (`deploy/`). One image holds the three Go programs, and
   Compose runs the coordinator and four workers from it, with optional
@@ -632,6 +634,7 @@ no reducer is told about them.
 | GFS holds input and output (§3.1) | A host directory bind-mounted at `/data` in every container , read and written through `internal/storage`, or S3-compatible object storage (`s3://bucket/key`, configured by the standard AWS environment variables). Without a rename, an S3 commit is a server-side copy, then a delete. | GFS is not available, the cluster runs on one VM, and the client on the host must reach the same files. | [ADR 0016](docs/design/0016-shared-storage-and-host-client.md), [cluster VM](docs/cluster-vm.md), [ADR 0013](docs/design/0013-commit-on-object-storage.md) |
 | Intermediate records in files of undescribed format (§3.1) | MRKV: checksummed blocks of records with a footer, each block optionally compressed with zstd or Snappy (#42). | Go and Python must agree byte for byte (uncompressed) or record for record (compressed), corruption must be detected, and fetches must resume. | [ADR 0004](docs/design/0004-intermediate-file-format.md), [file format](docs/file-format.md), [explainer](docs/explainers/04-file-format.md) |
 | Master writes periodic checkpoints, and the job aborts if the master dies (§3.3) | With `-data-dir`, a write-ahead log of decisions. A restarted coordinator replays it, and the job survives. | Logging each decision needs no snapshot, and replay reuses the live handlers. | [ADR 0007](docs/design/0007-write-ahead-log.md), [explainer](docs/explainers/18-coordinator-recovery.md) |
+| Completed map tasks of a failed machine run again, because their output was on its disk (§3.3) | The same by default. A job submitted with `-shuffle storage` keeps map output with its output, on the shared directory or S3, and only running tasks run again. | Shared storage outlives a machine, at the price of writing the shuffle to it. The cost is not measured yet, so it is opt-in. | [ADR 0026](docs/design/0026-durable-shuffle.md) |
 | Master pings workers (§3.3) | Workers send heartbeats, and `RequestTask` counts as one. | The coordinator never opens a connection to a worker. | [ADR 0003](docs/design/0003-rpc-contract.md), [explainer](docs/explainers/16-worker-failure.md), [ADR 0009](docs/design/0009-failure-detection.md) |
 | Backups start "when a MapReduce operation is close to completion" (§3.6) | Backups start when no task of the current phase is idle, oldest attempt first. One backup at a time, never on the same worker. | The paper gives no threshold, and this never delays a task that has not started. | [explainer](docs/explainers/20-backup-tasks.md), [ADR 0010](docs/design/0010-backup-tasks.md) |
 | The paper's backups do not use how far a task has got (§3.6) | `-speculation=late`, opt-in: LATE (Zaharia et al., OSDI 2008) backs up the slow task with the most estimated time left, from the progress workers report in heartbeats, and not on slow workers. The default is the paper's rule. | Age says little on workers of different speeds. Measured by E7 on workers of mixed speeds: either rule cuts a sort by 32%, LATE with fewer backups, and the two times overlap. | [ADR 0019](docs/design/0019-late-speculation.md) |
@@ -643,16 +646,16 @@ no reducer is told about them.
 | Keys are processed in sorted order within a partition (§4.2). The paper does not say how equal keys' values are ordered. | Equal keys keep map-task order, and within a map task, emit order. | Stable sorts and a merge in map task order make output reproducible, and Go and Python match. | [file format](docs/file-format.md), [explainer](docs/explainers/09-external-sort.md) |
 | M and R are chosen by the user, with splits of 16 to 64 MB and R a small multiple of the workers (§3.1, §3.5) | Default split size is 64 MiB (`split.DefaultSize`). Default R is 2 per registered worker (`split.DefaultR`). `-m` and `-r` override them in `mr`; `-m` asks for M, and each non-empty file gets at least one split (ADR 0016). | These follow the paper's guidance, and the assignment's client names M and R. Small inputs give few splits, so M can be smaller than the number of workers. | [explainer](docs/explainers/12-splits.md) |
 | User code is linked into the user's program (§2) | A job is a Go source file sent with the job and interpreted by each worker; built-in programs are compiled in. | The assignment's client submits a file, and the workers are static binaries with no compiler. | [ADR 0015](docs/design/0015-user-job-files.md) |
-| One implementation, in C++ | Go is primary. Python is a reference implementation for the API and local mode, and it also has a coordinator server; it has no worker yet, and the Compose cluster is Go-only. | A second implementation checks the contract, and only the Go cluster needs the full distributed code. | [ADR 0001](docs/design/0001-languages-and-shared-contract.md), [explainer](docs/explainers/11-local-mode.md) |
+| One implementation, in C++ | Go is primary. Python is a reference implementation of the API and local mode, with a coordinator server and a worker that run with the Go ones; the Compose cluster is Go unless `python-workers.yaml` adds Python workers. | A second implementation checks the contract. The experiments need speed, so they use Go. | [ADR 0001](docs/design/0001-languages-and-shared-contract.md), [explainer](docs/explainers/11-local-mode.md) |
 | Clusters of about 1,800 machines (§5.1) | Docker Compose on one VM with 4 vCPUs and 8 GB of RAM: one coordinator and four workers, each limited to one CPU. | It is the hardware available, it still exercises every protocol path, and the CPU limits make spreading tasks over workers pay off. | [cluster VM](docs/cluster-vm.md), [explainer](docs/explainers/14-cluster.md) |
 
 ## Where to look next
 
 - [Paper mapping](docs/paper-mapping.md): each paper feature, its code and the
   test that proves it.
-- [Design records](docs/design/): ADRs 0001 to 0025 (there is no 0023), one
+- [Design records](docs/design/): ADRs 0001 to 0028 (there is no 0023), one
   per decision that shaped the code.
 - [Explainers](docs/explainers/): one plain-language page per feature, from the
-  RPC contract (03) to the Python coordinator (25).
+  RPC contract (03) to the Python worker (26).
 - [File format](docs/file-format.md): the MRKV specification.
 - [Cluster VM](docs/cluster-vm.md): how the Compose cluster is set up.

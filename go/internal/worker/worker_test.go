@@ -45,8 +45,8 @@ func TestReportFailure(t *testing.T) {
 
 // A fetched map output that turns out to be damaged is lost, as one that is
 // gone, so that its map task runs again; otherwise the reduce task fails on
-// it every time. One from shared storage, or an error that is not damage,
-// is not.
+// it every time. So is one in shared storage, since the map task's next
+// attempt replaces it (ADR 0026). An error that is not damage is not.
 func TestDamagedOutputIsLost(t *testing.T) {
 	fetched := &pb.PartitionLocation{MapIndex: 2, WorkerAddress: "w1:1"}
 	stored := &pb.PartitionLocation{MapIndex: 2, Uri: "file:///out/m2"}
@@ -56,7 +56,8 @@ func TestDamagedOutputIsLost(t *testing.T) {
 		lost bool
 	}{
 		{fetched, strings.NewReader("not an mrkv file at all"), true},
-		{stored, strings.NewReader("not an mrkv file at all"), false},
+		{stored, strings.NewReader("not an mrkv file at all"), true},
+		{stored, iotest.ErrReader(errors.New("boom")), false},
 		{fetched, iotest.ErrReader(errors.New("boom")), false},
 	} {
 		r := checked(kv.NewReader(tc.in), tc.src)

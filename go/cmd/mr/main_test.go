@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,7 +34,7 @@ import (
 const raven = "../../../testdata/corpus/raven.txt"
 
 func TestCoordinatorDefaultHelp(t *testing.T) {
-	for _, command := range []string{"submit", "status"} {
+	for _, command := range []string{"submit", "status", "cancel", "list"} {
 		t.Run(command, func(t *testing.T) {
 			var stdout, stderr strings.Builder
 			if err := run([]string{command, "-h"}, &stdout, &stderr); !errors.Is(err, flag.ErrHelp) {
@@ -580,6 +581,212 @@ func TestSubmitAndStatus(t *testing.T) {
 	}
 }
 
+// stopping answers GetJobStatus as a coordinator that is stopping does, with
+// one error of each code, and then with a job that succeeded.
+type stopping struct {
+	pb.CoordinatorServiceClient
+	codes []codes.Code
+}
+
+func (s *stopping) GetJobStatus(context.Context, *pb.GetJobStatusRequest, ...grpc.CallOption) (*pb.GetJobStatusResponse, error) {
+	if len(s.codes) == 0 {
+		return &pb.GetJobStatusResponse{State: pb.JobState_JOB_STATE_SUCCEEDED}, nil
+	}
+	c := s.codes[0]
+	s.codes = s.codes[1:]
+	return nil, status.Error(c, "stopping")
+}
+
+// A Python coordinator that stops cancels the calls in progress, which
+// submit -wait outlasts too.
+func TestPollStatusOutlastsAStoppingCoordinator(t *testing.T) {
+	c := &stopping{codes: []codes.Code{codes.Canceled, codes.Unavailable}}
+	st, err := pollStatus(t.Context(), c, "job-1", io.Discard)
+	if err != nil || st.GetState() != pb.JobState_JOB_STATE_SUCCEEDED {
+		t.Fatalf("got %v, %v; want the job's status", st, err)
+	}
+	c.codes = []codes.Code{codes.NotFound}
+	if _, err := pollStatus(t.Context(), c, "job-1", io.Discard); status.Code(err) != codes.NotFound {
+		t.Fatalf("got %v, want NotFound", err)
+	}
+}
+
+// submit -wait keeps waiting while the coordinator restarts: with its log the
+// coordinator resumes the job, so the client must not give up on it (ADR
+// 0007).
+func TestSubmitWaitSurvivesCoordinatorRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "coordinator.log")
+	cfg := coordinator.Config{RetryAfter: 10 * time.Millisecond}
+	addr := "127.0.0.1:0"
+	// Closed at the first request for the job's status: the client has its
+	// ID by then. One that never hears it cannot wait for the job.
+	polled := make(chan struct{})
+	var once sync.Once
+	watch := func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if info.FullMethod == pb.CoordinatorService_GetJobStatus_FullMethodName {
+			once.Do(func() { close(polled) })
+		}
+		return handler(ctx, req)
+	}
+	start := func() (srv *coordinator.Server, stop func()) {
+		t.Helper()
+		srv, log, err := coordinator.Recover(cfg, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lis, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr = lis.Addr().String()
+		gs := grpc.NewServer(grpc.UnaryInterceptor(watch))
+		pb.RegisterCoordinatorServiceServer(gs, srv)
+		go func() { _ = gs.Serve(lis) }()
+		return srv, func() { gs.Stop(); _ = log.Close() }
+	}
+	_, stop := start()
+
+	var stdout, stderr strings.Builder
+	submitted := make(chan error, 1)
+	go func() {
+		submitted <- run([]string{"submit", "-coordinator", addr, "-r", "1", "-wait", "wordcount", filepath.Join(t.TempDir(), "out"), raven}, &stdout, &stderr)
+	}()
+	select {
+	case <-polled:
+	case err := <-submitted:
+		t.Fatalf("submit -wait ended before it asked for the job's status: %v", err)
+	}
+	stop()
+	time.Sleep(3 * pollInterval) // the client polls at least once while it is down
+	select {
+	case err := <-submitted:
+		t.Fatalf("submit -wait gave up while the coordinator restarted: %v", err)
+	default:
+	}
+	srv, stop := start()
+	defer stop()
+
+	client, closeConn, err := dial(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeConn()
+	done := make(chan error, 1)
+	go func() { done <- worker.New(client, t.TempDir(), &pb.WorkerInfo{}).Run(context.Background()) }()
+	if err := <-submitted; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(stdout.String(), "job-1\tSUCCEEDED\n") {
+		t.Errorf("submit printed %q", stdout.String())
+	}
+	if n := strings.Count(stderr.String(), "waiting for it"); n != 1 {
+		t.Errorf("submit said %d times that it waits for the coordinator, want once: %q", n, stderr.String())
+	}
+	srv.Shutdown()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// serveCoordinator serves a new coordinator until the test ends, and returns
+// it with its address.
+func serveCoordinator(t *testing.T, cfg coordinator.Config) (*coordinator.Server, string) {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := coordinator.NewServer(cfg)
+	gs := grpc.NewServer()
+	pb.RegisterCoordinatorServiceServer(gs, srv)
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(gs.Stop)
+	return srv, lis.Addr().String()
+}
+
+// mr list shows each job, mr cancel stops one, and a client waiting for the
+// job then says that it was cancelled (ADR 0028).
+func TestCancelAndList(t *testing.T) {
+	srv, addr := serveCoordinator(t, coordinator.Config{})
+	mr := func(args ...string) (string, error) {
+		var stdout strings.Builder
+		err := run(append([]string{args[0], "-coordinator", addr}, args[1:]...), &stdout, io.Discard)
+		return stdout.String(), err
+	}
+	if out, err := mr("list"); err != nil || out != "" {
+		t.Errorf("list of no jobs: %q, %v", out, err)
+	}
+	out := filepath.Join(t.TempDir(), "out")
+	waited := make(chan error, 1)
+	var status string
+	go func() {
+		s, err := mr("submit", "-r", "2", "-wait", "wordcount", out, raven)
+		status = s
+		waited <- err
+	}()
+	for len(srv.Status().Jobs) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got, err := mr("list"); err != nil || got != "job-1\tMAPPING\tmap 0/1\treduce 0/2\twordcount\tfile://"+out+"\n" {
+		t.Errorf("list printed %q, %v", got, err)
+	}
+	if got, err := mr("cancel", "job-1"); err != nil || !strings.HasPrefix(got, "job-1\tCANCELLED\n") {
+		t.Errorf("cancel printed %q, %v", got, err)
+	}
+	if err := <-waited; err == nil || !strings.Contains(err.Error(), "job job-1 was cancelled") || !strings.HasPrefix(status, "job-1\tCANCELLED\n") {
+		t.Errorf("submit -wait: %q, %v", status, err)
+	}
+	if _, err := mr("cancel", "job-9"); err == nil || !strings.Contains(err.Error(), "unknown job") {
+		t.Errorf("cancel of an unknown job: %v", err)
+	}
+	if got, err := mr("list"); err != nil || !strings.HasPrefix(got, "job-1\tCANCELLED\t") {
+		t.Errorf("list printed %q, %v", got, err)
+	}
+}
+
+// mr submit -shuffle reaches the workers: the job's map output is not on the
+// disk of the worker that wrote it (ADR 0026). An unknown mode is refused.
+func TestSubmitShuffle(t *testing.T) {
+	srv, addr := serveCoordinator(t, coordinator.Config{RetryAfter: 10 * time.Millisecond})
+	client, closeConn, err := dial(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeConn()
+	work := t.TempDir()
+	w := worker.New(client, work, &pb.WorkerInfo{})
+	w.KeepEndedJobs = true
+	done := make(chan error, 1)
+	go func() { done <- w.Run(context.Background()) }()
+	for i, mode := range []string{"worker", "storage"} {
+		out := filepath.Join(t.TempDir(), "out")
+		if err := run([]string{"submit", "-coordinator", addr, "-shuffle", mode, "-wait", "wordcount", out, raven}, io.Discard, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		files, _ := filepath.Glob(filepath.Join(work, "job-"+strconv.Itoa(i+1), "map-*"))
+		if onWorker := len(files) > 0; onWorker != (mode == "worker") {
+			t.Errorf("-shuffle %s: map output on the worker %q", mode, files)
+		}
+	}
+	err = run([]string{"submit", "-coordinator", addr, "-shuffle", "disk", "wordcount", filepath.Join(t.TempDir(), "out"), raven}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), `unknown shuffle "disk"`) {
+		t.Errorf("-shuffle disk: %v", err)
+	}
+	srv.Shutdown()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The status of a failed job says why it failed.
+func TestStatusOfFailedJob(t *testing.T) {
+	var b strings.Builder
+	err := printStatus(&b, &pb.GetJobStatusResponse{JobId: "job-1", State: pb.JobState_JOB_STATE_FAILED, Error: "map 0 failed:\n\tboom"})
+	if err != nil || !strings.Contains(b.String(), "\nerror\tmap 0 failed: boom\n") {
+		t.Fatalf("printed %q, %v; want the error on one line", b.String(), err)
+	}
+}
+
 func TestErrors(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
@@ -603,6 +810,10 @@ func TestErrors(t *testing.T) {
 		{[]string{"submit", "-bogus"}, "not defined"},
 		{[]string{"status"}, "usage"},
 		{[]string{"status", "-bogus"}, "not defined"},
+		{[]string{"cancel"}, "usage"},
+		{[]string{"cancel", "-bogus"}, "not defined"},
+		{[]string{"list", "job-1"}, "usage"},
+		{[]string{"list", "-bogus"}, "not defined"},
 	} {
 		if err := run(tc.args, new(strings.Builder), new(strings.Builder)); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("run(%q) = %v, want an error containing %q", tc.args, err, tc.want)
@@ -688,7 +899,7 @@ func TestUploadAndCat(t *testing.T) {
 		t.Errorf("temporary files left: %v", tmp)
 	}
 
-	out := filepath.Join(data, "out", "wc")
+	out := filepath.Join(data, "out", "wc[1]") // a literal name, not a pattern
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -698,7 +909,7 @@ func TestUploadAndCat(t *testing.T) {
 		}
 	}
 	stdout.Reset()
-	if err := run([]string{"cat", "/data/out/wc/"}, &stdout, new(strings.Builder)); err != nil {
+	if err := run([]string{"cat", "/data/out/wc[1]/"}, &stdout, new(strings.Builder)); err != nil {
 		t.Fatal(err)
 	}
 	if stdout.String() != "a\t1\nb\t2\n" {
@@ -734,7 +945,7 @@ func TestSharedPathErrors(t *testing.T) {
 // commands register, so a renamed or dropped flag fails here (#159).
 func TestUsageMatchesTheFlags(t *testing.T) {
 	registered := map[string]bool{}
-	for _, args := range [][]string{{"run", "-h"}, {"submit", "-h"}, {"status", "-h"}} {
+	for _, args := range [][]string{{"run", "-h"}, {"submit", "-h"}, {"status", "-h"}, {"cancel", "-h"}, {"list", "-h"}} {
 		var stderr bytes.Buffer
 		if err := run(args, io.Discard, &stderr); !errors.Is(err, flag.ErrHelp) {
 			t.Fatalf("%v: %v, want flag.ErrHelp", args, err)

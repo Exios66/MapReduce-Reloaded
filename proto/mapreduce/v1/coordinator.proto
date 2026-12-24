@@ -38,6 +38,16 @@ service CoordinatorService {
 
   // A client asks how a job is doing (§4.8: status information).
   rpc GetJobStatus(GetJobStatusRequest) returns (GetJobStatusResponse);
+
+  // A client stops the running job. Its workers hear it with their next
+  // heartbeat, and its uncommitted files are removed. Cancelling a job that
+  // was already cancelled succeeds, so a client may retry; one that ended
+  // another way is FAILED_PRECONDITION, and an unknown one NOT_FOUND.
+  rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
+
+  // A client lists the jobs the coordinator remembers, in the order
+  // submitted: the running one, and the ended ones it still keeps.
+  rpc ListJobs(ListJobsRequest) returns (ListJobsResponse);
 }
 
 message RegisterWorkerRequest {
@@ -143,10 +153,11 @@ message TaskFailure {
   optional uint64 failed_record = 2;
   // The map output a reduce task could not fetch, if that is why it
   // failed: the fetch ended with UNAVAILABLE, NOT_FOUND or DEADLINE_EXCEEDED.
-  // The coordinator runs that map task again (§3.3) if a worker served the
-  // output (worker_address is set) and it is still the task's output. An
-  // output on shared storage, or one that fails its checksum, is not
-  // reported here, and the map task is not run again.
+  // Also set when the output is damaged, such as one that fails its
+  // checksum. The coordinator runs that map task again (§3.3) if this is
+  // still the task's output. For an output in shared storage (worker_address
+  // is empty) the loss also counts as a failed attempt of the map task, so
+  // that storage which keeps losing files ends the job (ADR 0026).
   PartitionLocation lost_output = 3;
   // The task cannot succeed on any attempt, as when the worker cannot load
   // the job's program: the coordinator fails the job at once (#176).
@@ -228,6 +239,8 @@ enum JobState {
   JOB_STATE_SUCCEEDED = 4;
   // The job was abandoned, e.g. too many bad records.
   JOB_STATE_FAILED = 5;
+  // A client cancelled the job (CancelJob).
+  JOB_STATE_CANCELLED = 6;
 }
 
 message GetJobStatusResponse {
@@ -258,4 +271,30 @@ message GetJobStatusResponse {
   // running elsewhere, and the tasks that a backup completed first (§3.6).
   uint32 backup_attempts = 13;
   uint32 backup_wins = 14;
+}
+
+message CancelJobRequest {
+  // ID from SubmitJobResponse.
+  string job_id = 1;
+}
+
+message CancelJobResponse {
+  // The job, now cancelled.
+  GetJobStatusResponse status = 1;
+}
+
+message ListJobsRequest {}
+
+message ListJobsResponse {
+  // One entry per job, oldest first.
+  repeated JobSummary jobs = 1;
+}
+
+// One job in a list.
+message JobSummary {
+  // Its state and progress, without its counters.
+  GetJobStatusResponse status = 1;
+  // The program it runs, and where it writes, from its JobSpec.
+  string program = 2;
+  string output = 3;
 }

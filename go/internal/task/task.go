@@ -42,6 +42,15 @@ func MapOutput(dir string, m, r int) string {
 	return filepath.Join(dir, fmt.Sprintf("map-%05d-r-%05d.kv", m, r))
 }
 
+// StoredMapOutput returns the name, in the job's TempDir under output, that
+// attempt id of a map task gives its output for partition r when it writes
+// to shared storage. It names the job as well as the attempt: a worker that
+// has not yet heard that an earlier job ended may still write to the same
+// output directory.
+func StoredMapOutput(output, job string, id api.TaskID, r int) string {
+	return storage.Join(output, TempDir, fmt.Sprintf("map-%05d-r-%05d.%s.attempt-%d.kv", id.Index, r, job, id.Attempt))
+}
+
 type progressKey struct{}
 
 // WithProgress returns a context that makes Map call report after each
@@ -63,6 +72,25 @@ func WithProgress(ctx context.Context, report func(fraction float64)) context.Co
 // the caller tags with the task. It returns the size of each file and the
 // attempt's counters. It stops with ctx's error when ctx is done.
 func Map(ctx context.Context, spec api.JobSpec, id api.TaskID, split formats.Split, dir string, skip []uint64, log *slog.Logger) (sizes []int64, counts map[string]int64, err error) {
+	// The partitions are written under attempt names and committed together
+	// once every one is written.
+	name := func(r int) string { return MapOutput(dir, int(id.Index), r) }
+	return mapSplit(ctx, spec, id, split, dir, func(r int) string { return attemptPath(name(r), id.Attempt) }, name, skip, log)
+}
+
+// MapToStorage runs a map task attempt of job as Map does, but writes its
+// output to the job's TempDir, named by StoredMapOutput, where it outlives
+// this machine (ADR 0026). Only the sort's spills go to dir. The names are
+// the attempt's own, so there is nothing to commit: the coordinator's record
+// of the attempt that finished says which files to read.
+func MapToStorage(ctx context.Context, spec api.JobSpec, job string, id api.TaskID, split formats.Split, dir string, skip []uint64, log *slog.Logger) (sizes []int64, counts map[string]int64, err error) {
+	name := func(r int) string { return StoredMapOutput(spec.Output, job, id, r) }
+	return mapSplit(ctx, spec, id, split, dir, name, name, skip, log)
+}
+
+// mapSplit is Map, which writes partition r to tmp(r) and commits it as
+// final(r), or as it is if the two are the same.
+func mapSplit(ctx context.Context, spec api.JobSpec, id api.TaskID, split formats.Split, dir string, tmp, final func(r int) string, skip []uint64, log *slog.Logger) (sizes []int64, counts map[string]int64, err error) {
 	in, err := formats.Input(spec.InputFormat)
 	if err != nil {
 		return nil, nil, err
@@ -74,17 +102,16 @@ func Map(ctx context.Context, spec api.JobSpec, id api.TaskID, split formats.Spl
 	tc := newContext(ctx, spec, id, skip, log)
 	tc.input = split.Path
 	defer tc.commitSide(&err)
-	// The partitions are written under attempt names and committed together
-	// once every one is written, after recovered has seen any panic, so an
-	// attempt that fails, e.g. out of disk space, leaves none behind (#183).
+	// This runs after recovered has seen any panic, so an attempt that fails,
+	// e.g. out of disk space, leaves no partition behind (#183).
 	var tmps []string
 	defer func() {
-		for r, tmp := range tmps {
-			if err == nil {
-				err = os.Rename(tmp, MapOutput(dir, int(id.Index), r))
+		for r, name := range tmps {
+			if err == nil && name != final(r) {
+				err = storage.Commit(ctx, name, final(r))
 			}
 			if err != nil {
-				_ = os.Remove(tmp)
+				_ = storage.Delete(context.WithoutCancel(ctx), name) // best effort: the attempt has already failed
 			}
 		}
 	}()
@@ -144,9 +171,8 @@ func Map(ctx context.Context, spec api.JobSpec, id api.TaskID, split formats.Spl
 		if err != nil {
 			return nil, nil, err
 		}
-		tmp := attemptPath(MapOutput(dir, int(id.Index), r), id.Attempt)
-		tmps = append(tmps, tmp)
-		if sizes[r], err = writeKV(tmp, codec, sorted); err != nil {
+		tmps = append(tmps, tmp(r))
+		if sizes[r], err = writeKV(ctx, tmps[r], codec, sorted); err != nil {
 			return nil, nil, err
 		}
 		tc.Count(MapOutputBytes, sizes[r])
@@ -233,15 +259,28 @@ func OpenSources(paths []string) ([]extsort.Records, func() error, error) {
 	return sources, closeAll, nil
 }
 
-// writeKV writes records to a new MRKV file at path, compressed with codec,
-// and returns its size. The caller commits or removes the file.
-func writeKV(path string, codec kv.Codec, records extsort.Records) (size int64, err error) {
-	f, err := os.Create(path)
+// sized counts the bytes written to a file.
+type sized struct {
+	io.Writer
+	n int64
+}
+
+func (s *sized) Write(p []byte) (int, error) {
+	n, err := s.Writer.Write(p)
+	s.n += int64(n)
+	return n, err
+}
+
+// writeKV writes records to a new MRKV file called name, compressed with
+// codec, and returns its size. The caller commits or removes the file.
+func writeKV(ctx context.Context, name string, codec kv.Codec, records extsort.Records) (size int64, err error) {
+	f, err := storage.Create(ctx, name)
 	if err != nil {
 		return 0, err
 	}
 	defer closeJoin(&err, f)
-	w := kv.NewWriterCodec(f, codec)
+	out := &sized{Writer: f}
+	w := kv.NewWriterCodec(out, codec)
 	for records.Next() {
 		if err := w.Write(records.Key(), records.Value()); err != nil {
 			return 0, err
@@ -250,7 +289,7 @@ func writeKV(path string, codec kv.Codec, records extsort.Records) (size int64, 
 	if err := errors.Join(records.Err(), w.Close()); err != nil {
 		return 0, err
 	}
-	return f.Seek(0, io.SeekCurrent)
+	return out.n, nil
 }
 
 // CheckOutput returns an error if output already holds part files, so that

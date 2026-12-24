@@ -1,8 +1,10 @@
 // Command mr runs MapReduce jobs, in this process or on a cluster.
 //
 //	mr run -local [job flags] <program | job.go> <output-dir> <inputs>
-//	mr submit [-coordinator addr] [-max-skipped N] [-wait] [job flags] <program | job.go> <output-dir> <inputs>
+//	mr submit [-coordinator addr] [-max-skipped N] [-shuffle worker|storage] [-wait] [job flags] <program | job.go> <output-dir> <inputs>
 //	mr status [-coordinator addr] <job-id>
+//	mr cancel [-coordinator addr] <job-id>
+//	mr list [-coordinator addr]
 //	mr upload <local files, dirs or globs…> </data/dir>
 //	mr cat </data/output-dir>
 //
@@ -19,6 +21,12 @@
 // so -max-skipped is submit's alone. Each -param is passed to the program's
 // code, which reads it with Context.Param. -m is the exact number of map
 // tasks (ADR 0016); submit reports the M that resulted on standard error.
+//
+// submit -shuffle storage keeps map output in the storage that holds the
+// job's output, so that a lost worker costs no finished map task (ADR 0026).
+// cancel stops a running job, and list prints one line for each job the
+// coordinator still knows, oldest first: its ID, state, progress, program
+// and output (ADR 0028).
 //
 // upload and cat reach the cluster's shared storage from the host (ADR
 // 0016): a path /data/... names the same file inside $MR_DATA_DIR (default
@@ -43,21 +51,26 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	_ "github.com/exios66/mapreduce-reloaded/go/examples/all"
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	"github.com/exios66/mapreduce-reloaded/go/internal/jobfile"
 	"github.com/exios66/mapreduce-reloaded/go/internal/local"
+	"github.com/exios66/mapreduce-reloaded/go/internal/storage"
 	"github.com/exios66/mapreduce-reloaded/go/internal/wire"
 	"github.com/exios66/mapreduce-reloaded/go/pkg/api"
 )
 
 const usage = `usage:
   mr run -local [job flags] <program | job.go> <output-dir> <inputs>
-  mr submit [-coordinator addr] [-max-skipped N] [-wait] [job flags] <program | job.go> <output-dir> <inputs>
+  mr submit [-coordinator addr] [-max-skipped N] [-shuffle worker|storage] [-wait] [job flags] <program | job.go> <output-dir> <inputs>
   mr status [-coordinator addr] <job-id>
+  mr cancel [-coordinator addr] <job-id>
+  mr list [-coordinator addr]
   mr upload <local files, dirs or globs...> </data/dir>
   mr cat </data/output-dir>
 job flags:
@@ -92,6 +105,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return submit(args[1:], stdout, stderr)
 	case "status":
 		return jobStatus(args[1:], stdout, stderr)
+	case "cancel":
+		return cancel(args[1:], stdout, stderr)
+	case "list":
+		return list(args[1:], stdout, stderr)
 	case "upload":
 		return upload(args[1:], stdout)
 	case "cat":
@@ -273,15 +290,16 @@ func runLocal(args []string, stderr io.Writer) (err error) {
 // by the coordinator.
 // Without -wait it writes the job ID to stdout; with -wait it waits for a
 // terminal state and writes status and counters instead, returning an error
-// if the job failed. Flag diagnostics go to stderr.
+// if the job failed or was cancelled. Flag diagnostics go to stderr.
 // Argument, job file read or size-limit, input inspection, URI conversion,
 // connection, RPC, and output write errors are returned to the caller.
-// Waiting has no timeout.
+// Waiting has no timeout, and goes on while the coordinator restarts.
 func submit(args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("submit", stderr)
 	addr := fs.String("coordinator", "127.0.0.1:18770", "coordinator address")
 	wait := fs.Bool("wait", false, "wait for the job to finish, then print its status")
 	maxSkipped := fs.Int64("max-skipped", -1, "fail the job if it would skip more bad records than this (negative: no limit)")
+	shuffle := fs.String("shuffle", wire.ShuffleWorker, "where map output waits for the reduce tasks: worker, on the disk of the worker that wrote it, or storage, with the job's output")
 	flags := addJobFlags(fs, 0) // 0: the coordinator picks R from its worker count
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -296,7 +314,7 @@ func submit(args []string, stdout, stderr io.Writer) error {
 		Program: j.program, NumMapTasks: uint32(j.m), NumReduceTasks: j.r, UseCombiner: j.combiner, Params: j.params,
 		ProgramSource: j.source,
 		InputFormat:   j.inputFormat, OutputFormat: j.outputFormat,
-		IntermediateCodec: j.intermediateCodec, OutputCodec: j.outputCodec,
+		IntermediateCodec: j.intermediateCodec, OutputCodec: j.outputCodec, Shuffle: *shuffle,
 	}
 	if *maxSkipped >= 0 {
 		spec.MaxSkippedRecords = proto.Uint64(uint64(*maxSkipped))
@@ -323,7 +341,7 @@ func submit(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if j.m > 0 {
-		st, err := client.GetJobStatus(ctx, &pb.GetJobStatusRequest{JobId: resp.GetJobId()})
+		st, err := pollStatus(ctx, client, resp.GetJobId(), stderr)
 		if err != nil {
 			return err
 		}
@@ -336,7 +354,7 @@ func submit(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	for {
-		st, err := client.GetJobStatus(ctx, &pb.GetJobStatusRequest{JobId: resp.GetJobId()})
+		st, err := pollStatus(ctx, client, resp.GetJobId(), stderr)
 		if err != nil {
 			return err
 		}
@@ -345,18 +363,39 @@ func submit(args []string, stdout, stderr io.Writer) error {
 			return printStatus(stdout, st)
 		case pb.JobState_JOB_STATE_FAILED:
 			return errors.Join(printStatus(stdout, st), fmt.Errorf("job %s failed: %s", st.GetJobId(), st.GetError()))
+		case pb.JobState_JOB_STATE_CANCELLED:
+			return errors.Join(printStatus(stdout, st), fmt.Errorf("job %s was cancelled", st.GetJobId()))
 		}
 		time.Sleep(pollInterval)
 	}
 }
 
-func jobStatus(args []string, stdout, stderr io.Writer) error {
-	fs := newFlagSet("status", stderr)
+// pollStatus returns the status of job, waiting for the coordinator while it
+// cannot be reached or is stopping: one with a log resumes its jobs when it
+// restarts (ADR 0007), and one without answers that it does not know the job.
+// It says on stderr, once, that it is waiting.
+func pollStatus(ctx context.Context, client pb.CoordinatorServiceClient, job string, stderr io.Writer) (*pb.GetJobStatusResponse, error) {
+	for waiting := false; ; time.Sleep(pollInterval) {
+		st, err := client.GetJobStatus(ctx, &pb.GetJobStatusRequest{JobId: job})
+		if c := status.Code(err); c != codes.Unavailable && (c != codes.Canceled || ctx.Err() != nil) {
+			return st, err
+		}
+		if !waiting {
+			waiting = true
+			_, _ = fmt.Fprintf(stderr, "mr: the coordinator is unavailable; %s goes on when it is back, waiting for it: %s\n", job, status.Convert(err).Message())
+		}
+	}
+}
+
+// ask parses the arguments of the command name, which takes nargs of them
+// and the coordinator's address, and calls f with a client and the first.
+func ask(name string, args []string, nargs int, stderr io.Writer, f func(client pb.CoordinatorServiceClient, arg string) error) error {
+	fs := newFlagSet(name, stderr)
 	addr := fs.String("coordinator", "127.0.0.1:18770", "coordinator address")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
+	if fs.NArg() != nargs {
 		return errors.New(usage)
 	}
 	client, closeConn, err := dial(*addr)
@@ -364,11 +403,55 @@ func jobStatus(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	defer closeConn()
-	st, err := client.GetJobStatus(context.Background(), &pb.GetJobStatusRequest{JobId: fs.Arg(0)})
-	if err != nil {
-		return err
-	}
-	return printStatus(stdout, st)
+	return f(client, fs.Arg(0))
+}
+
+// jobStatus prints the status and counters of a job.
+func jobStatus(args []string, stdout, stderr io.Writer) error {
+	return ask("status", args, 1, stderr, func(client pb.CoordinatorServiceClient, job string) error {
+		st, err := client.GetJobStatus(context.Background(), &pb.GetJobStatusRequest{JobId: job})
+		if err != nil {
+			return err
+		}
+		return printStatus(stdout, st)
+	})
+}
+
+// cancel stops a running job and prints its status. A job that was
+// cancelled already is not an error; one that has succeeded or failed is.
+func cancel(args []string, stdout, stderr io.Writer) error {
+	return ask("cancel", args, 1, stderr, func(client pb.CoordinatorServiceClient, job string) error {
+		resp, err := client.CancelJob(context.Background(), &pb.CancelJobRequest{JobId: job})
+		if err != nil {
+			return err
+		}
+		return printStatus(stdout, resp.GetStatus())
+	})
+}
+
+// list prints a line of tab-separated fields for each job the coordinator
+// still knows, oldest first.
+func list(args []string, stdout, stderr io.Writer) error {
+	return ask("list", args, 0, stderr, func(client pb.CoordinatorServiceClient, _ string) error {
+		resp, err := client.ListJobs(context.Background(), &pb.ListJobsRequest{})
+		if err != nil {
+			return err
+		}
+		for _, j := range resp.GetJobs() {
+			st := j.GetStatus()
+			if _, err := fmt.Fprintf(stdout, "%s\t%s\tmap %d/%d\treduce %d/%d\t%s\t%s\n", st.GetJobId(), stateName(st),
+				st.GetMapTasksCompleted(), st.GetMapTasksTotal(), st.GetReduceTasksCompleted(), st.GetReduceTasksTotal(),
+				j.GetProgram(), j.GetOutput()); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// stateName returns a job's state without its enum prefix: "MAPPING".
+func stateName(st *pb.GetJobStatusResponse) string {
+	return strings.TrimPrefix(st.GetState().String(), "JOB_STATE_")
 }
 
 func dial(addr string) (pb.CoordinatorServiceClient, func(), error) {
@@ -382,18 +465,22 @@ func dial(addr string) (pb.CoordinatorServiceClient, func(), error) {
 // printStatus prints the job's state and progress, its backup attempts
 // started and won (§3.6), the map tasks that ran on their split's host or in
 // its zone (§3.4), its duration in seconds once it has finished, as
-// the coordinator measured it, then its counters.
+// the coordinator measured it, why it failed, if it did, on one line, then
+// its counters.
 // The duration is omitted unless both timestamps are present. It returns
 // any write errors, still attempting to print counters after an earlier error.
 func printStatus(w io.Writer, st *pb.GetJobStatusResponse) error {
 	_, err := fmt.Fprintf(w, "%s\t%s\nmap\t%d/%d\nreduce\t%d/%d\nbackups\t%d\nbackups_won\t%d\nmap_host_local\t%d\nmap_zone_local\t%d\n",
-		st.GetJobId(), strings.TrimPrefix(st.GetState().String(), "JOB_STATE_"),
+		st.GetJobId(), stateName(st),
 		st.GetMapTasksCompleted(), st.GetMapTasksTotal(),
 		st.GetReduceTasksCompleted(), st.GetReduceTasksTotal(),
 		st.GetBackupAttempts(), st.GetBackupWins(), st.GetMapTasksHostLocal(), st.GetMapTasksZoneLocal())
 	if err == nil && st.GetSubmittedAt() != nil && st.GetFinishedAt() != nil {
 		d := max(0, st.GetFinishedAt().AsTime().Sub(st.GetSubmittedAt().AsTime())) // 0 if the clock was set back
 		_, err = fmt.Fprintf(w, "seconds\t%.3f\n", d.Seconds())
+	}
+	if err == nil && st.GetError() != "" {
+		_, err = fmt.Fprintf(w, "error\t%s\n", strings.Join(strings.Fields(st.GetError()), " "))
 	}
 	return errors.Join(err, printCounters(w, st.GetCounters().GetValues()))
 }
@@ -522,7 +609,8 @@ func cat(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	parts, err := filepath.Glob(filepath.Join(dir, "part-r-*"))
+	// dir is a literal name; only the part files are a pattern.
+	parts, err := filepath.Glob(filepath.Join(storage.Escape(dir), "part-r-*"))
 	if err != nil {
 		return err
 	}

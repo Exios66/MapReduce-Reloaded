@@ -1,6 +1,7 @@
 package task
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"io/fs"
 	"iter"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +17,8 @@ import (
 
 	"github.com/exios66/mapreduce-reloaded/go/examples/wordcount"
 	"github.com/exios66/mapreduce-reloaded/go/internal/formats"
+	"github.com/exios66/mapreduce-reloaded/go/internal/storage"
+	"github.com/exios66/mapreduce-reloaded/go/internal/storage/s3test"
 	"github.com/exios66/mapreduce-reloaded/go/pkg/api"
 )
 
@@ -304,6 +308,93 @@ func TestFailedMapLeavesNoPartitions(t *testing.T) {
 	}
 	if names := dirNames(t, dir); len(names) != 0 {
 		t.Fatalf("failed map left %v", names)
+	}
+}
+
+// MapToStorage writes the partitions Map does to the job's TempDir, on the
+// output's own backend, under names that no other attempt or job uses. A
+// failed attempt leaves none there, and nor does one that runs after
+// Cleanup (ADR 0026).
+func TestMapToStorage(t *testing.T) {
+	for _, backend := range []string{"local", "s3"} {
+		t.Run(backend, func(t *testing.T) {
+			ctx := t.Context()
+			spec, split := setup(t, "a b a\nc\n")
+			if backend == "s3" {
+				spec.Output = storage.Join(s3test.Start(t), "out")
+				if err := Setup(ctx, spec.Output); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id := api.TaskID{Kind: api.MapTask, Index: 3, Attempt: 2}
+			localDir, dir := t.TempDir(), t.TempDir()
+			wantSizes, wantCounts, err := Map(ctx, spec, id, split, localDir, nil, quiet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sizes, counts, err := MapToStorage(ctx, spec, "job-7", id, split, dir, nil, quiet)
+			if err != nil || !slices.Equal(sizes, wantSizes) || !maps.Equal(counts, wantCounts) {
+				t.Fatalf("MapToStorage = %v, %v, %v; Map gave %v, %v", sizes, counts, err, wantSizes, wantCounts)
+			}
+			if names := dirNames(t, dir); len(names) != 0 {
+				t.Errorf("left %v in the work directory", names)
+			}
+			var names []string
+			for r := range 2 {
+				name := StoredMapOutput(spec.Output, "job-7", id, r)
+				names = append(names, name)
+				f, err := storage.Open(ctx, name, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := io.ReadAll(f)
+				want, werr := os.ReadFile(MapOutput(localDir, 3, r))
+				if err := errors.Join(err, werr, f.Close()); err != nil || !bytes.Equal(got, want) {
+					t.Errorf("partition %d differs from Map's: %v", r, err)
+				}
+			}
+			for _, other := range []string{
+				StoredMapOutput(spec.Output, "job-8", id, 0),
+				StoredMapOutput(spec.Output, "job-7", api.TaskID{Kind: api.MapTask, Index: 3, Attempt: 1}, 0),
+			} {
+				if slices.Contains(names, other) {
+					t.Errorf("%s belongs to two attempts", other)
+				}
+			}
+
+			stored := func() []string {
+				t.Helper()
+				l, err := storage.List(ctx, storage.Join(spec.Output, TempDir, "map-*"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return l
+			}
+			failing := spec
+			failing.Program.Partitioner = api.PartitionFunc(func(key []byte, _ uint32) uint32 { return uint32(key[0]-'a') / 2 })
+			failing.Program.Combiner = api.ReduceFunc(func(_ api.Context, key []byte, values iter.Seq[[]byte], out api.Emitter) error {
+				if string(key) == "c" { // in partition 1, written after partition 0
+					return errBoom
+				}
+				return wordcount.Sum(nil, key, values, out)
+			})
+			id.Attempt++
+			if _, _, err := MapToStorage(ctx, failing, "job-7", id, split, dir, nil, quiet); !errors.Is(err, errBoom) {
+				t.Errorf("a failing combiner: %v", err)
+			}
+			if got := stored(); !slices.Equal(got, names) {
+				t.Errorf("after a failed attempt %v is stored, want %v", got, names)
+			}
+			if err := Cleanup(ctx, spec.Output); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := MapToStorage(ctx, spec, "job-7", id, split, dir, nil, quiet); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("an attempt after Cleanup: %v, want ErrNotExist", err)
+			}
+			if got := stored(); len(got) != 0 {
+				t.Errorf("after Cleanup %v is stored", got)
+			}
+		})
 	}
 }
 

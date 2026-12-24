@@ -2,9 +2,10 @@
 go/internal/formats: "text" for lines of text and "kv" for MRKV files.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Protocol
 
+from mapreduce_reloaded.formats import kv
 from mapreduce_reloaded.formats.kvformat import KV
 from mapreduce_reloaded.formats.text import Pair, Split, Text
 
@@ -22,7 +23,9 @@ class RecordWriter(Protocol):
 
 class InputFormat(Protocol):
     def splits(self, path: str, split_size: int) -> list[Split]: ...
-    def read(self, split: Split) -> Iterator[Pair]: ...
+    def read(
+        self, split: Split, moved: Callable[[int], object] | None = None
+    ) -> Iterator[Pair]: ...
 
 
 class OutputFormat(Protocol):
@@ -37,9 +40,16 @@ def input_format(name: str = "") -> InputFormat:
     return _lookup(name)
 
 
-def output_format(name: str = "") -> OutputFormat:
-    """Returns the output format with the given name. "" means "text"."""
-    return _lookup(name)
+def output_format(name: str = "", codec: str = "") -> OutputFormat:
+    """Returns the output format with the given name, writing files compressed
+    with codec, as named by kv.parse_codec. "" means "text". Only "kv" takes a
+    codec."""
+    c, fmt = kv.parse_codec(codec), _lookup(name)
+    if c == kv.CODEC_NONE:
+        return fmt
+    if not isinstance(fmt, KV):
+        raise ValueError(f"output format {name or 'text'!r} takes no codec; only kv does")
+    return KV(c)
 
 
 def _lookup(name: str):

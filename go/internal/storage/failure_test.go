@@ -128,6 +128,28 @@ func TestS3CommitFailures(t *testing.T) {
 	}
 }
 
+// A commit names its source in a header that S3 decodes as a query string is
+// decoded, in which a bare "+" means a space: a job whose output directory
+// or bucket path holds one must still commit.
+func TestS3CommitEscapesTheSource(t *testing.T) {
+	ctx := t.Context()
+	bucket := s3test.Start(t)
+	for _, dir := range []string{"a+b", "a b", "a%2Bb", "ü&=?#", "a+b/c d+e"} {
+		if err := MkdirAll(ctx, bucket+"/"+dir); err != nil {
+			t.Fatal(err)
+		}
+		tmp, name := bucket+"/"+dir+"/tmp+1", bucket+"/"+dir+"/out"
+		put(t, tmp, "data")
+		if err := Commit(ctx, tmp, name); err != nil {
+			t.Errorf("commit in %q: %v", dir, err)
+			continue
+		}
+		if n, err := Size(ctx, name); err != nil || n != 4 {
+			t.Errorf("committed file in %q: %d bytes, %v", dir, n, err)
+		}
+	}
+}
+
 // A read cut off half way is an error, not a short file.
 func TestS3TruncatedRead(t *testing.T) {
 	ctx := t.Context()

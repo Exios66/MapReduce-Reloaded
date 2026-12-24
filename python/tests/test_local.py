@@ -12,6 +12,7 @@ from mapreduce_reloaded import combine, local, split
 from mapreduce_reloaded.__main__ import load, main
 from mapreduce_reloaded.api import JobSpec, Program, mapper, reducer
 from mapreduce_reloaded.examples.wordcount import program
+from mapreduce_reloaded.formats import kv
 
 CORPUS = Path(__file__).resolve().parents[2] / "testdata" / "corpus"
 INPUTS = (str(CORPUS / "*.txt"),)
@@ -163,8 +164,7 @@ def test_failed_side_output_leaves_nothing(tmp_path):
     )
     with pytest.raises(RuntimeError, match="boom"):
         local.run(spec, str(tmp_path))
-    assert not (out / "keys").exists()
-    assert not list((out / local.TEMP_DIR).iterdir())
+    assert not list(out.iterdir())  # no side file, part file or _temporary
 
 
 @pytest.mark.parametrize("name", ["", ".", "..", ".hidden", "_SUCCESS", "part-r-00000", "a/b"])
@@ -230,6 +230,24 @@ def test_cli_params(tmp_path, monkeypatch):
     assert (specs[1].m, specs[1].split_size) == (4, 0)
 
 
+def test_a_machine_error_names_its_task(tmp_path):
+    """An error that is not a record's fault is raised as it was."""
+
+    @mapper
+    def full(ctx, key, value):
+        raise OSError("disk full")
+
+    spec = JobSpec(
+        program=dataclasses.replace(program, mapper=full),
+        inputs=INPUTS,
+        output=str(tmp_path / "out"),
+        r=1,
+    )
+    with pytest.raises(OSError, match="disk full") as e:
+        local.run(spec, str(tmp_path))
+    assert e.value.__notes__ == ["in map task 0"]
+
+
 def test_exact_m(tmp_path, monkeypatch):
     planned = []
     real = local.plan_m
@@ -265,6 +283,18 @@ def test_cli_input_format(tmp_path, capsys):
     assert words and records and words[1] == records[1]
 
 
+def test_cli_codecs(tmp_path):
+    """The codecs change how files are compressed, not what they hold."""
+    out, codecs = tmp_path / "out", ["--intermediate-codec", "snappy", "--output-codec", "zstd"]
+    main(["run", "--local", "--output-format", "kv", *codecs, "wordcount", str(out), RAVEN])
+    main(["run", "--local", "wordcount", str(tmp_path / "plain"), RAVEN])
+    part = out / "part-r-00000"
+    assert part.read_bytes()[5] == kv.CODEC_ZSTD
+    with open(part, "rb") as f:
+        lines = b"".join(b"%s\t%s\n" % pair for pair in kv.read(f))
+    assert lines == (tmp_path / "plain" / "part-r-00000").read_bytes()
+
+
 def test_cli_globs_once(tmp_path):
     (tmp_path / "[a].txt").write_bytes(Path(RAVEN).read_bytes())  # "[a]" is glob syntax
     main(["run", "--local", "wordcount", str(tmp_path / "out"), str(tmp_path / "*.txt")])
@@ -276,6 +306,7 @@ def test_cli_globs_once(tmp_path):
     [
         (["run", "wordcount", "out", RAVEN], "only --local"),
         (["run", "--local", "nope", "out", RAVEN], "No module named"),
+        (["run", "--local", "--output-codec", "zstd", "wordcount", "out", RAVEN], "only kv does"),
         (["run", "--local", "wordcount", "out", "missing"], "no input matches"),
         (["run", "--local", "-r", "0", "wordcount", "out", RAVEN], "at least 1"),
         (["run", "--local", "-m", "-1", "wordcount", "out", RAVEN], "m must not be negative"),

@@ -147,6 +147,13 @@ def test_missing_package(monkeypatch):
         kv.Writer(io.BytesIO(), codec=kv.CODEC_ZSTD)
     with pytest.raises(kv.FormatError, match="unsupported_codec: zstd needs the zstandard"):
         read_all(header(codec=1) + footer(0, 0))
+    assert kv.available_codecs() == ["none", "snappy"]
+
+
+def test_codec_names():
+    assert [kv.parse_codec(n) for n in ("", "none", "zstd", "snappy")] == [0, 0, 1, 2]
+    with pytest.raises(ValueError, match="unsupported_codec: 'lzma'"):
+        kv.parse_codec("lzma")
 
 
 def test_checksum_checked_before_decompression():

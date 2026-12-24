@@ -9,6 +9,8 @@ Where to start depends on the question.
   A test checks that every code path and test it names exists.
 - **What is the plan, and what is done?** [Roadmap](roadmap.md), or [the
   roadmap explained](roadmap-explained.md) in plain language.
+- **Can Go and Python run in one cluster?** [Interoperability](interop.md): the
+  mixes that are tested, what each side can run, and how to start one.
 - **What do the files look like?** [File format](file-format.md): the MRKV
   block format, its codecs, and the partition hash.
 - **How is it tested, and how do I run each kind of test?** [Testing](testing.md),
@@ -72,6 +74,9 @@ Short ADRs: the decision, the alternatives, and what follows from it.
 | [0022](design/0022-status-page-updates-itself.md) | The status page updates itself with one inline script (supersedes part of 0012) |
 | [0024](design/0024-faster-ci-pipeline.md) | A faster CI pipeline that runs the same checks: the go job on three nodes, cached generators kept |
 | [0025](design/0025-narrow-go-modes-and-docs-tests.md) | CI runs what a change can affect: narrow go modes for the README and shell scripts, documentation tests in lint, heap measurements once |
+| [0026](design/0026-durable-shuffle.md) | A job may keep its map output in shared storage, where it outlives its worker |
+| [0027](design/0027-python-worker.md) | A Python worker, and workers that say what they can run |
+| [0028](design/0028-cancel-and-list-jobs.md) | Clients can cancel a job and list jobs |
 
 ## Explainers
 
@@ -105,6 +110,7 @@ at 03: there are no explainers 01 and 02, and the files were not renumbered.
 | [Locality](explainers/23-locality.md) | #31 |
 | [Status Page and Metrics](explainers/24-status.md) | #32 |
 | [The Python Coordinator](explainers/25-python-coordinator.md) | #36 |
+| [The Python Worker](explainers/26-python-worker.md) | #37 |
 
 ## Other documentation
 

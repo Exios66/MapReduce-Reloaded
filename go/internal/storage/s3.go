@@ -177,6 +177,13 @@ func (u *upload) Close() error {
 	return errors.Join(err, u.File.Close(), os.Remove(u.Name()))
 }
 
+// copySource returns the CopySource of an object: its bucket and key, URL
+// encoded. S3 reads a bare "+" there as a space, which EscapedPath leaves
+// alone because a path may hold one.
+func copySource(bucket, key string) string {
+	return bucket + "/" + strings.ReplaceAll((&url.URL{Path: key}).EscapedPath(), "+", "%2B")
+}
+
 func (b *S3) Commit(ctx context.Context, tmp, name string) error {
 	c, bucket, key, err := b.resolve(ctx, name)
 	if err != nil {
@@ -186,7 +193,7 @@ func (b *S3) Commit(ctx context.Context, tmp, name string) error {
 	if err != nil {
 		return err
 	}
-	src := srcBucket + "/" + (&url.URL{Path: srcKey}).EscapedPath()
+	src := copySource(srcBucket, srcKey)
 	if _, err := c.CopyObject(ctx, &s3.CopyObjectInput{Bucket: &bucket, Key: &key, CopySource: &src}); err != nil {
 		return err
 	}

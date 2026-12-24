@@ -54,6 +54,16 @@ COORDINATOR_RPCS = [
         coordinator.GetJobStatusRequest(job_id="job-1"),
         coordinator.GetJobStatusResponse(job_id="job-1", state=coordinator.JOB_STATE_SUCCEEDED),
     ),
+    (
+        "CancelJob",
+        coordinator.CancelJobRequest(job_id="job-1"),
+        coordinator.CancelJobResponse(status={"job_id": "job-1", "state": "JOB_STATE_CANCELLED"}),
+    ),
+    (
+        "ListJobs",
+        coordinator.ListJobsRequest(),
+        coordinator.ListJobsResponse(jobs=[{"program": "wordcount", "output": "/out"}]),
+    ),
 ]
 SHUFFLE_RPC = (
     "FetchPartition",

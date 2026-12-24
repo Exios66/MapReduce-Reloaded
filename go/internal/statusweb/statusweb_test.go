@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -331,5 +333,20 @@ func TestStatusJSON(t *testing.T) {
 	}
 	if doc.Workers[1]["last_seen"] != nil {
 		t.Errorf("a worker never seen has last_seen %v", doc.Workers[1]["last_seen"])
+	}
+}
+
+// Every state a job can be in has its own badge style (WCAG: a mark as well
+// as a color), so a new state cannot go unstyled.
+func TestEveryStateHasABadge(t *testing.T) {
+	css, err := os.ReadFile("status.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n := range pb.JobState_name {
+		name := ".state-" + stateName(pb.JobState(n))
+		if !regexp.MustCompile(regexp.QuoteMeta(name) + `\b[^{]*\{ color:`).Match(css) {
+			t.Errorf("status.html has no color for %s", name)
+		}
 	}
 }

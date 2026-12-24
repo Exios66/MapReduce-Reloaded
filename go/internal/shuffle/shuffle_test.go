@@ -3,6 +3,7 @@ package shuffle
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"math/rand/v2"
 	"net"
@@ -132,6 +133,21 @@ func TestFetchResumes(t *testing.T) {
 	}
 	if n := srv.calls.Load(); n != 3 {
 		t.Fatalf("%d fetches, want 3", n)
+	}
+}
+
+// A worker that stops may cancel the fetches it serves; the reader tries
+// again, and hears that the worker is gone if it is.
+func TestFetchRetriesCancelledByServer(t *testing.T) {
+	t.Parallel()
+	err := status.Error(codes.Canceled, "CANCELLED")
+	if r := NewReader(context.Background(), nil, &pb.FetchPartitionRequest{}); r.retry(err) != nil {
+		t.Error("a fetch the server cancelled is not retried")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if r := NewReader(ctx, nil, &pb.FetchPartitionRequest{}); !errors.Is(r.retry(err), context.Canceled) {
+		t.Error("a fetch the reader's owner cancelled is retried")
 	}
 }
 

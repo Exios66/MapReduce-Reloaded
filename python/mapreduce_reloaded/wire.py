@@ -1,6 +1,6 @@
-"""Checks and converts the JobSpec and InputSplit messages a coordinator
-handles, mirroring the parts of go/internal/wire and go/pkg/api's
-JobSpec.Validate that do not need the job's code.
+"""Converts between the RPC messages of proto/mapreduce/v1 and the in-process
+types the coordinator and workers use, mirroring go/internal/wire, and checks
+a JobSpec message as go/pkg/api's JobSpec.Validate does.
 
 The Python coordinator never runs user code, so it cannot load a job file
 or look up a Go program. It accepts a job that names a built-in program or
@@ -10,22 +10,30 @@ as a fatal task failure, and with it the job (#198).
 
 import os
 import re
+from collections.abc import Mapping
+from dataclasses import replace
 from urllib.parse import quote, unquote, urlsplit
 
+from mapreduce_reloaded import api
+from mapreduce_reloaded.examples import NAMES
 from mapreduce_reloaded.formats import Split
 from mapreduce_reloaded.gen.mapreduce.v1 import types_pb2
+from mapreduce_reloaded.partition import partition
 from mapreduce_reloaded.split import MAX_SPLITS
 
-# The programs compiled into the Go workers (go/examples).
-PROGRAMS = frozenset(
-    ["distsort", "grep", "invertedindex", "reverselinks", "termvector", "urlfreq", "wordcount"]
-)
+# The programs built into the workers (go/examples and examples).
+PROGRAMS = frozenset(NAMES)
 
 # The most reduce tasks a job may have, as go/pkg/api.MaxReduceTasks.
 MAX_REDUCE_TASKS = 10_000
 
 # The largest program_source, in bytes, as go/internal/jobfile.MaxSize.
 MAX_SOURCE = 1 << 20
+
+# The values of JobSpec.shuffle: where map output waits for the reduce tasks
+# (ADR 0026). Empty means SHUFFLE_WORKER.
+SHUFFLE_WORKER = "worker"
+SHUFFLE_STORAGE = "storage"
 
 _INPUT_FORMATS = ("", "text", "kv")
 _CODECS = ("", "none", "zstd", "snappy")
@@ -43,6 +51,8 @@ def validate(m: types_pb2.JobSpec, programs=PROGRAMS) -> list[str]:
         errs.append(f"wire: unknown program {_q(m.program)}")
     if m.partitioner not in ("", "hash"):
         errs.append(f"wire: unknown partitioner {_q(m.partitioner)}")
+    if m.shuffle not in ("", SHUFFLE_WORKER, SHUFFLE_STORAGE):
+        errs.append(f"wire: unknown shuffle {_q(m.shuffle)}; it must be worker or storage")
     for uri in m.inputs:
         try:
             path(uri)
@@ -94,7 +104,7 @@ def path(uri: str) -> str:
     if u.scheme == "":
         return uri
     if u.scheme != "file":
-        raise ValueError(f"wire: {_q(uri)}: the Python coordinator stores only local files")
+        raise ValueError(f"wire: {_q(uri)}: Python stores only local files")
     if u.netloc not in ("", "localhost"):
         raise ValueError(f"wire: {_q(uri)} names a remote host")
     # As Go, an escape that is not UTF-8 names that byte, not U+FFFD.
@@ -112,6 +122,53 @@ def uri(p: str) -> str:
 def input_split(s: Split) -> types_pb2.InputSplit:
     """Returns the wire form of s, naming its file by absolute URI."""
     return types_pb2.InputSplit(uri=uri(s.path), offset=s.start, length=s.end - s.start)
+
+
+class CannotRun(Exception):
+    """This worker cannot run the job, though another may."""
+
+
+def job_spec(m: types_pb2.JobSpec, programs: Mapping[str, api.Program]) -> api.JobSpec:
+    """Returns the job m describes, with its program from programs. Raises
+    CannotRun for a job file, which is Go source (ADR 0015), and ValueError if
+    the job is not valid."""
+    if m.program_source:
+        raise CannotRun(f"{m.program} is a Go job file, which a Python worker cannot run")
+    if errs := validate(m, programs):
+        raise ValueError("; ".join(errs))
+    p = programs[m.program]
+    if m.partitioner == "hash":
+        p = replace(p, partitioner=partition)
+    if not m.use_combiner:
+        p = replace(p, combiner=None)
+    return api.JobSpec(
+        program=p,
+        inputs=tuple(path(u) for u in m.inputs),
+        output=path(m.output),
+        r=m.num_reduce_tasks,
+        split_size=m.split_size_bytes,
+        m=m.num_map_tasks,
+        input_format=m.input_format,
+        output_format=m.output_format,
+        params=dict(m.params),
+        intermediate_codec=m.intermediate_codec,
+        output_codec=m.output_codec,
+    )
+
+
+def split(m: types_pb2.InputSplit) -> Split:
+    """Returns the split m describes."""
+    return Split(path(m.uri), m.offset, m.offset + m.length)
+
+
+_KINDS = {types_pb2.TASK_KIND_MAP: "map", types_pb2.TASK_KIND_REDUCE: "reduce"}
+
+
+def task_id(m: types_pb2.TaskAttemptId) -> api.TaskID:
+    """Returns the attempt m names, in the form user code sees."""
+    if m.task.kind not in _KINDS:
+        raise ValueError(f"wire: task kind {m.task.kind}")
+    return api.TaskID(_KINDS[m.task.kind], m.task.index, m.attempt)
 
 
 _CONTROL = re.compile("[\x00-\x1f\x7f]")

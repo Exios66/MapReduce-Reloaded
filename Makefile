@@ -358,13 +358,13 @@ cover: test
 	$(PYTHON) scripts/cover.py go go/cover.out go/cover-floors.txt --report
 	$(PYTHON) scripts/cover.py python python/cover.json python/cover-floors.txt --report
 
-# The Python coordinator with the Go worker and mr commands (#36). py-test
+# The Python coordinator and worker with the Go ones and mr (#36, #39). py-test
 # runs these too, but skips them where Go is missing, as in CI's Python
 # jobs; CI's go job runs them here, and MR_REQUIRE_GO makes a skip a
 # failure, so the integration is checked on every pull request.
 py-e2e:
 	$(call JUNIT_MKDIR,python)
-	cd python && MR_REQUIRE_GO=1 $(PYTHON) -m pytest -q $(PYTEST_JUNIT) tests/test_coordinator_e2e.py
+	cd python && MR_REQUIRE_GO=1 $(PYTHON) -m pytest -q $(PYTEST_JUNIT) tests/test_coordinator_e2e.py tests/test_interop_e2e.py
 
 py-lint:
 	cd python && $(PYTHON) -m ruff format --check . ../scripts ../bench ../.claude ../docs/tests && $(PYTHON) -m ruff check . ../scripts ../bench ../.claude ../docs/tests

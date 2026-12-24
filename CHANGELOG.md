@@ -15,6 +15,35 @@ cut a release.
 
 ### Added
 
+- Python worker: `python -m mapreduce_reloaded.worker` runs map and reduce
+  tasks for either coordinator, with the flags, metrics and file layout of the
+  Go worker. It runs the example programs over local files, one task at a time;
+  Go job files and `s3://` files still need Go workers (ADR 0027,
+  `docs/explainers/26-python-worker.md`) (#379).
+- Coordinators: a worker says which programs, job files, codecs and storage it
+  can use, and gets only tasks it can run. A job that no worker can run waits,
+  and the coordinator logs what is missing. Older workers, which say nothing,
+  are offered every job (ADR 0027) (#379).
+- Client: `mr submit -shuffle storage` keeps a job's map output with its
+  output, in the shared directory or S3, so that losing a worker costs no
+  finished map task. The default is still the paper's design. Both coordinators
+  and both workers support it, though Python ones on local files only (ADR
+  0026) (#379).
+- Client: `mr cancel JOB` stops the running job, and `mr list` prints every job
+  the coordinator remembers. Cancelled jobs show as `CANCELLED` in `mr status`
+  and on the status page, and stay cancelled after a coordinator restart (ADR
+  0028) (#379).
+- Tests: `make py-e2e` also runs clusters of each coordinator with Go, Python
+  and mixed workers, and compares their output with local mode's. It loses a
+  worker of either kind, and replaces a coordinator mid-job with the other
+  language's on the same log (`docs/interop.md`) (#379).
+- Deploy: `deploy/compose/python-workers.yaml` runs two Go and two Python
+  workers in place of four Go ones, with the image
+  `deploy/docker/python-worker.Dockerfile` (#379).
+- Python local mode: `--intermediate-codec` and `--output-codec` choose `none`,
+  `zstd` or `snappy` (#379).
+- Python coordinator: `-log-level debug|info|warn|error`, as the Go one has
+  (#379).
 - Agent tooling: a `run-mapreduce-reloaded` skill in `.claude/skills/`. Its
   `drive.sh` starts and stops the Compose cluster, runs a word count,
   writes a Zipf input, prints the status page as text, and kills a worker
@@ -216,6 +245,11 @@ cut a release.
 
 ### Changed
 
+- Coordinators: a job ends with its last reduce task. It used to wait as well
+  for map tasks that a lost worker had sent back, whose output nothing needed.
+  Jobs in a log written before this change are replayed by the old rule (ADR
+  0026) (#379).
+- Client: `mr status` and `mr submit -wait` print why a job failed (#379).
 - Notebook: §1 of `examples/demo.ipynb` stops only on a bare copy. A copy
   it cannot confirm is a clone of `main` current with GitHub's (a zip
   download, no `git`, another branch, no network, or a clone behind) now prints a
@@ -483,6 +517,22 @@ cut a release.
 
 ### Fixed
 
+- Client: `mr submit -wait` goes on waiting while the coordinator restarts,
+  instead of ending with a connection error while the job survives (#379).
+- Workers: a Go worker no longer exits when a Python coordinator cancels its
+  call while stopping. It registers again, as after any other lost
+  connection (#379).
+- Workers: a reducer that finds map output damaged, or missing from shared
+  storage, says so, and that map task runs again. Before, every retry read the
+  same bad file until the job failed (#379).
+- Storage: committing an S3 object whose key has a `+` copies that object, not
+  one with a space in its name (#379).
+- Client: `mr cat` reads a directory whose name has glob characters such as `[`
+  (#379).
+- Python coordinator: it retries for 10 s when a worker is still writing in a
+  directory it removes, as the Go one does (#379).
+- Local mode, Go and Python: a failed run removes its `_temporary` directory
+  (#379).
 - Docs: the runbook's one-time VM setup runs plain `make check`, which
   already uses the Python venv, instead of `make check
   PYTHON=python/.venv/bin/python`, which failed in the Python lint step

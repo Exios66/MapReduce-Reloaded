@@ -31,6 +31,8 @@ const (
 	CoordinatorService_Heartbeat_FullMethodName      = "/mapreduce.v1.CoordinatorService/Heartbeat"
 	CoordinatorService_SubmitJob_FullMethodName      = "/mapreduce.v1.CoordinatorService/SubmitJob"
 	CoordinatorService_GetJobStatus_FullMethodName   = "/mapreduce.v1.CoordinatorService/GetJobStatus"
+	CoordinatorService_CancelJob_FullMethodName      = "/mapreduce.v1.CoordinatorService/CancelJob"
+	CoordinatorService_ListJobs_FullMethodName       = "/mapreduce.v1.CoordinatorService/ListJobs"
 )
 
 // CoordinatorServiceClient is the client API for CoordinatorService service.
@@ -56,6 +58,14 @@ type CoordinatorServiceClient interface {
 	SubmitJob(ctx context.Context, in *SubmitJobRequest, opts ...grpc.CallOption) (*SubmitJobResponse, error)
 	// A client asks how a job is doing (§4.8: status information).
 	GetJobStatus(ctx context.Context, in *GetJobStatusRequest, opts ...grpc.CallOption) (*GetJobStatusResponse, error)
+	// A client stops the running job. Its workers hear it with their next
+	// heartbeat, and its uncommitted files are removed. Cancelling a job that
+	// was already cancelled succeeds, so a client may retry; one that ended
+	// another way is FAILED_PRECONDITION, and an unknown one NOT_FOUND.
+	CancelJob(ctx context.Context, in *CancelJobRequest, opts ...grpc.CallOption) (*CancelJobResponse, error)
+	// A client lists the jobs the coordinator remembers, in the order
+	// submitted: the running one, and the ended ones it still keeps.
+	ListJobs(ctx context.Context, in *ListJobsRequest, opts ...grpc.CallOption) (*ListJobsResponse, error)
 }
 
 type coordinatorServiceClient struct {
@@ -126,6 +136,26 @@ func (c *coordinatorServiceClient) GetJobStatus(ctx context.Context, in *GetJobS
 	return out, nil
 }
 
+func (c *coordinatorServiceClient) CancelJob(ctx context.Context, in *CancelJobRequest, opts ...grpc.CallOption) (*CancelJobResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CancelJobResponse)
+	err := c.cc.Invoke(ctx, CoordinatorService_CancelJob_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *coordinatorServiceClient) ListJobs(ctx context.Context, in *ListJobsRequest, opts ...grpc.CallOption) (*ListJobsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListJobsResponse)
+	err := c.cc.Invoke(ctx, CoordinatorService_ListJobs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CoordinatorServiceServer is the server API for CoordinatorService service.
 // All implementations must embed UnimplementedCoordinatorServiceServer
 // for forward compatibility.
@@ -149,6 +179,14 @@ type CoordinatorServiceServer interface {
 	SubmitJob(context.Context, *SubmitJobRequest) (*SubmitJobResponse, error)
 	// A client asks how a job is doing (§4.8: status information).
 	GetJobStatus(context.Context, *GetJobStatusRequest) (*GetJobStatusResponse, error)
+	// A client stops the running job. Its workers hear it with their next
+	// heartbeat, and its uncommitted files are removed. Cancelling a job that
+	// was already cancelled succeeds, so a client may retry; one that ended
+	// another way is FAILED_PRECONDITION, and an unknown one NOT_FOUND.
+	CancelJob(context.Context, *CancelJobRequest) (*CancelJobResponse, error)
+	// A client lists the jobs the coordinator remembers, in the order
+	// submitted: the running one, and the ended ones it still keeps.
+	ListJobs(context.Context, *ListJobsRequest) (*ListJobsResponse, error)
 	mustEmbedUnimplementedCoordinatorServiceServer()
 }
 
@@ -176,6 +214,12 @@ func (UnimplementedCoordinatorServiceServer) SubmitJob(context.Context, *SubmitJ
 }
 func (UnimplementedCoordinatorServiceServer) GetJobStatus(context.Context, *GetJobStatusRequest) (*GetJobStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetJobStatus not implemented")
+}
+func (UnimplementedCoordinatorServiceServer) CancelJob(context.Context, *CancelJobRequest) (*CancelJobResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelJob not implemented")
+}
+func (UnimplementedCoordinatorServiceServer) ListJobs(context.Context, *ListJobsRequest) (*ListJobsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListJobs not implemented")
 }
 func (UnimplementedCoordinatorServiceServer) mustEmbedUnimplementedCoordinatorServiceServer() {}
 func (UnimplementedCoordinatorServiceServer) testEmbeddedByValue()                            {}
@@ -306,6 +350,42 @@ func _CoordinatorService_GetJobStatus_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CoordinatorService_CancelJob_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelJobRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CoordinatorServiceServer).CancelJob(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CoordinatorService_CancelJob_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CoordinatorServiceServer).CancelJob(ctx, req.(*CancelJobRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CoordinatorService_ListJobs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListJobsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CoordinatorServiceServer).ListJobs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CoordinatorService_ListJobs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CoordinatorServiceServer).ListJobs(ctx, req.(*ListJobsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CoordinatorService_ServiceDesc is the grpc.ServiceDesc for CoordinatorService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -336,6 +416,14 @@ var CoordinatorService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetJobStatus",
 			Handler:    _CoordinatorService_GetJobStatus_Handler,
+		},
+		{
+			MethodName: "CancelJob",
+			Handler:    _CoordinatorService_CancelJob_Handler,
+		},
+		{
+			MethodName: "ListJobs",
+			Handler:    _CoordinatorService_ListJobs_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

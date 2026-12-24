@@ -20,6 +20,7 @@ message LogRecord {
     ReportTaskRequest task_reported = 3;
     WorkerLost worker_lost = 4;
     Restarted restarted = 5;
+    JobCancelled job_cancelled = 7;
   }
   // When the coordinator made the decision. Replay uses it, so a job's
   // times survive a restart. Logs written before this field have none.
@@ -32,6 +33,13 @@ message JobSubmitted {
   string job_id = 1;
   JobSpec job = 2;
   repeated InputSplit splits = 3;
+  // Which rules the job's records follow, so that a newer coordinator
+  // replays an older log exactly as it was written:
+  //   0: a lost worker's completed map tasks all run again, and the job ends
+  //      once every map task is complete too.
+  //   1: map output in shared storage survives its worker, and the job ends
+  //      with its last reduce task (ADR 0026).
+  uint32 rules = 4;
 }
 
 // An attempt was started on a worker.
@@ -46,6 +54,11 @@ message TaskAssigned {
 // A worker was declared dead.
 message WorkerLost {
   string worker_id = 1;
+}
+
+// A client cancelled the running job (CancelJob).
+message JobCancelled {
+  string job_id = 1;
 }
 
 // The coordinator restarted. The attempts that were running are lost with

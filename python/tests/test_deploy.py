@@ -242,6 +242,32 @@ def test_soak_override_lowers_the_worker_limit(docker_compose):
     assert worker["command"][0] == "worker"
 
 
+def test_python_workers_override_mixes_the_cluster(docker_compose):
+    """Two Go and two Python workers, with the memory of four Go ones and the
+    same mounts, both scraped by Prometheus as worker (ADR 0027)."""
+    override = COMPOSE.with_name("python-workers.yaml")
+    result = subprocess.run(
+        [*docker_compose, "-f", str(override), "config", "--format", "json"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=os.environ | {"COMPOSE_PROFILES": ""},
+        timeout=30,
+    )
+    services = json.loads(result.stdout)["services"]
+    go, py = services["worker"], services["python-worker"]
+    assert go["deploy"]["replicas"] == py["deploy"]["replicas"] == 2
+    assert (go["mem_limit"], go["cpus"]) == (py["mem_limit"], py["cpus"])
+    assert py["volumes"] == go["volumes"] and py["logging"] == go["logging"]
+    assert py["networks"]["default"]["aliases"] == ["worker"]
+    # The same flags: only the program differs.
+    assert py["command"] == go["command"][1:]
+    build = py["build"]
+    assert Path(build["context"]) == ROOT / "python"
+    dockerfile = (ROOT / "python" / build["dockerfile"]).resolve()
+    assert '["python", "-m", "mapreduce_reloaded.worker"]' in dockerfile.read_text()
+
+
 def test_promtool_config():
     promtool = shutil.which("promtool")
     if not promtool:

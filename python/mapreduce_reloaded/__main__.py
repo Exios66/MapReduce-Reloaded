@@ -1,13 +1,15 @@
 """Runs MapReduce jobs, mirroring go/cmd/mr:
 
     python -m mapreduce_reloaded run --local [-m M] [-r R] [--param NAME=VALUE]...
-        [--input-format text|kv] [--output-format text|kv] PROGRAM OUTPUT_DIR INPUT...
+        [--input-format text|kv] [--output-format text|kv]
+        [--intermediate-codec none|zstd|snappy] [--output-codec none|zstd|snappy]
+        PROGRAM OUTPUT_DIR INPUT...
 
 PROGRAM is an example name, such as wordcount, or module:attribute naming a
 Program. Inputs may be files or glob patterns. Each --param is passed to the
 program, which reads it from ctx.params. Counters are printed to standard
-error. Only local mode exists so far (§4.7). Unlike go/cmd/mr, it has no
-codec flags: jobs write uncompressed files.
+error. Only local mode exists here (§4.7): go/cmd/mr submits jobs to a
+cluster. Compression needs the optional zstandard and python-snappy packages.
 """
 
 import argparse
@@ -17,6 +19,7 @@ import tempfile
 
 from mapreduce_reloaded import local, split
 from mapreduce_reloaded.api import JobSpec, Program
+from mapreduce_reloaded.formats import kv, output_format
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -36,6 +39,10 @@ def main(argv: list[str] | None = None) -> None:
     )
     for flag in ("--input-format", "--output-format"):
         run.add_argument(flag, choices=("text", "kv"), default="text", help="record format")
+    for flag, what in (("intermediate", "map output"), ("output", "kv output")):
+        run.add_argument(
+            f"--{flag}-codec", choices=tuple(kv.CODECS), default="none", help=f"compresses {what}"
+        )
     run.add_argument("program")
     run.add_argument("output")
     run.add_argument("inputs", nargs="+")
@@ -54,7 +61,10 @@ def main(argv: list[str] | None = None) -> None:
             params=dict(args.param),
             input_format=args.input_format,
             output_format=args.output_format,
+            intermediate_codec=args.intermediate_codec,
+            output_codec=args.output_codec,
         )
+        output_format(spec.output_format, spec.output_codec)
     except (ImportError, AttributeError, TypeError, ValueError, OSError) as e:
         parser.error(str(e))
     with tempfile.TemporaryDirectory(prefix="mr-") as work:

@@ -157,9 +157,9 @@ cat data/out/${RESTARTED#/data/out/}/part-r-* | md5sum
 The first status line must say `MAPPING` or `REDUCING`; if the job already
 finished, there was nothing to recover. `docker kill` crashes the
 coordinator, as `make e2e` does; a `docker restart` would stop it cleanly,
-and a clean stop tells idle workers to exit. Submit without `-wait`: the
-client's connection ends when the coordinator does, so poll `mr status`
-instead. The job ends `SUCCEEDED`, about 1.2 s slower than an undisturbed
+and a clean stop tells idle workers to exit. The steps submit without
+`-wait` so that the terminal is free to kill the coordinator; `-wait` itself
+goes on waiting while the coordinator restarts. The job ends `SUCCEEDED`, about 1.2 s slower than an undisturbed
 run (E4), and both checksums match: a lost worker and a lost coordinator
 give the same output as each other.
 

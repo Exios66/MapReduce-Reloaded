@@ -42,6 +42,9 @@ func ParseCodec(s string) (Codec, error) {
 	return 0, fmt.Errorf("%w: %q", ErrUnsupportedCodec, s)
 }
 
+// Codecs returns the names of the codecs, in the order of their numbers.
+func Codecs() []string { return slices.Clone(codecNames) }
+
 func (c Codec) valid() bool { return int(c) < len(codecNames) }
 
 // One encoder and one decoder serve every file: their single-shot methods

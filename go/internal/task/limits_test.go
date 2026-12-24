@@ -48,7 +48,7 @@ func TestReduceMemoryBounded(t *testing.T) {
 		}
 		slices.SortFunc(recs, func(a, b [2][]byte) int { return bytes.Compare(a[0], b[0]) })
 		path := filepath.Join(dir, fmt.Sprint(i))
-		if _, err := writeKV(path, kv.CodecZstd, &pairs{recs: recs, i: -1}); err != nil {
+		if _, err := writeKV(t.Context(), path, kv.CodecZstd, &pairs{recs: recs, i: -1}); err != nil {
 			t.Fatal(err)
 		}
 		paths = append(paths, path)

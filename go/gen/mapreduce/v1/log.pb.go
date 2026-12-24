@@ -35,6 +35,7 @@ type LogRecord struct {
 	//	*LogRecord_TaskReported
 	//	*LogRecord_WorkerLost
 	//	*LogRecord_Restarted
+	//	*LogRecord_JobCancelled
 	Record isLogRecord_Record `protobuf_oneof:"record"`
 	// When the coordinator made the decision. Replay uses it, so a job's
 	// times survive a restart. Logs written before this field have none.
@@ -125,6 +126,15 @@ func (x *LogRecord) GetRestarted() *Restarted {
 	return nil
 }
 
+func (x *LogRecord) GetJobCancelled() *JobCancelled {
+	if x != nil {
+		if x, ok := x.Record.(*LogRecord_JobCancelled); ok {
+			return x.JobCancelled
+		}
+	}
+	return nil
+}
+
 func (x *LogRecord) GetAt() *timestamppb.Timestamp {
 	if x != nil {
 		return x.At
@@ -157,6 +167,10 @@ type LogRecord_Restarted struct {
 	Restarted *Restarted `protobuf:"bytes,5,opt,name=restarted,proto3,oneof"`
 }
 
+type LogRecord_JobCancelled struct {
+	JobCancelled *JobCancelled `protobuf:"bytes,7,opt,name=job_cancelled,json=jobCancelled,proto3,oneof"`
+}
+
 func (*LogRecord_JobSubmitted) isLogRecord_Record() {}
 
 func (*LogRecord_TaskAssigned) isLogRecord_Record() {}
@@ -167,13 +181,22 @@ func (*LogRecord_WorkerLost) isLogRecord_Record() {}
 
 func (*LogRecord_Restarted) isLogRecord_Record() {}
 
+func (*LogRecord_JobCancelled) isLogRecord_Record() {}
+
 // A job was accepted. Its splits are logged, not planned again, since the
 // input may have changed since.
 type JobSubmitted struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	JobId         string                 `protobuf:"bytes,1,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
-	Job           *JobSpec               `protobuf:"bytes,2,opt,name=job,proto3" json:"job,omitempty"`
-	Splits        []*InputSplit          `protobuf:"bytes,3,rep,name=splits,proto3" json:"splits,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	JobId  string                 `protobuf:"bytes,1,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
+	Job    *JobSpec               `protobuf:"bytes,2,opt,name=job,proto3" json:"job,omitempty"`
+	Splits []*InputSplit          `protobuf:"bytes,3,rep,name=splits,proto3" json:"splits,omitempty"`
+	// Which rules the job's records follow, so that a newer coordinator
+	// replays an older log exactly as it was written:
+	//   0: a lost worker's completed map tasks all run again, and the job ends
+	//      once every map task is complete too.
+	//   1: map output in shared storage survives its worker, and the job ends
+	//      with its last reduce task (ADR 0026).
+	Rules         uint32 `protobuf:"varint,4,opt,name=rules,proto3" json:"rules,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -227,6 +250,13 @@ func (x *JobSubmitted) GetSplits() []*InputSplit {
 		return x.Splits
 	}
 	return nil
+}
+
+func (x *JobSubmitted) GetRules() uint32 {
+	if x != nil {
+		return x.Rules
+	}
+	return 0
 }
 
 // An attempt was started on a worker.
@@ -337,6 +367,51 @@ func (x *WorkerLost) GetWorkerId() string {
 	return ""
 }
 
+// A client cancelled the running job (CancelJob).
+type JobCancelled struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	JobId         string                 `protobuf:"bytes,1,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *JobCancelled) Reset() {
+	*x = JobCancelled{}
+	mi := &file_mapreduce_v1_log_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *JobCancelled) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*JobCancelled) ProtoMessage() {}
+
+func (x *JobCancelled) ProtoReflect() protoreflect.Message {
+	mi := &file_mapreduce_v1_log_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use JobCancelled.ProtoReflect.Descriptor instead.
+func (*JobCancelled) Descriptor() ([]byte, []int) {
+	return file_mapreduce_v1_log_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *JobCancelled) GetJobId() string {
+	if x != nil {
+		return x.JobId
+	}
+	return ""
+}
+
 // The coordinator restarted. The attempts that were running are lost with
 // its old worker IDs.
 type Restarted struct {
@@ -347,7 +422,7 @@ type Restarted struct {
 
 func (x *Restarted) Reset() {
 	*x = Restarted{}
-	mi := &file_mapreduce_v1_log_proto_msgTypes[4]
+	mi := &file_mapreduce_v1_log_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -359,7 +434,7 @@ func (x *Restarted) String() string {
 func (*Restarted) ProtoMessage() {}
 
 func (x *Restarted) ProtoReflect() protoreflect.Message {
-	mi := &file_mapreduce_v1_log_proto_msgTypes[4]
+	mi := &file_mapreduce_v1_log_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -372,34 +447,38 @@ func (x *Restarted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Restarted.ProtoReflect.Descriptor instead.
 func (*Restarted) Descriptor() ([]byte, []int) {
-	return file_mapreduce_v1_log_proto_rawDescGZIP(), []int{4}
+	return file_mapreduce_v1_log_proto_rawDescGZIP(), []int{5}
 }
 
 var File_mapreduce_v1_log_proto protoreflect.FileDescriptor
 
 const file_mapreduce_v1_log_proto_rawDesc = "" +
 	"\n" +
-	"\x16mapreduce/v1/log.proto\x12\fmapreduce.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1emapreduce/v1/coordinator.proto\x1a\x18mapreduce/v1/types.proto\"\x85\x03\n" +
+	"\x16mapreduce/v1/log.proto\x12\fmapreduce.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1emapreduce/v1/coordinator.proto\x1a\x18mapreduce/v1/types.proto\"\xc8\x03\n" +
 	"\tLogRecord\x12A\n" +
 	"\rjob_submitted\x18\x01 \x01(\v2\x1a.mapreduce.v1.JobSubmittedH\x00R\fjobSubmitted\x12A\n" +
 	"\rtask_assigned\x18\x02 \x01(\v2\x1a.mapreduce.v1.TaskAssignedH\x00R\ftaskAssigned\x12F\n" +
 	"\rtask_reported\x18\x03 \x01(\v2\x1f.mapreduce.v1.ReportTaskRequestH\x00R\ftaskReported\x12;\n" +
 	"\vworker_lost\x18\x04 \x01(\v2\x18.mapreduce.v1.WorkerLostH\x00R\n" +
 	"workerLost\x127\n" +
-	"\trestarted\x18\x05 \x01(\v2\x17.mapreduce.v1.RestartedH\x00R\trestarted\x12*\n" +
+	"\trestarted\x18\x05 \x01(\v2\x17.mapreduce.v1.RestartedH\x00R\trestarted\x12A\n" +
+	"\rjob_cancelled\x18\a \x01(\v2\x1a.mapreduce.v1.JobCancelledH\x00R\fjobCancelled\x12*\n" +
 	"\x02at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\x02atB\b\n" +
-	"\x06record\"\x80\x01\n" +
+	"\x06record\"\x96\x01\n" +
 	"\fJobSubmitted\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12'\n" +
 	"\x03job\x18\x02 \x01(\v2\x15.mapreduce.v1.JobSpecR\x03job\x120\n" +
-	"\x06splits\x18\x03 \x03(\v2\x18.mapreduce.v1.InputSplitR\x06splits\"\x96\x01\n" +
+	"\x06splits\x18\x03 \x03(\v2\x18.mapreduce.v1.InputSplitR\x06splits\x12\x14\n" +
+	"\x05rules\x18\x04 \x01(\rR\x05rules\"\x96\x01\n" +
 	"\fTaskAssigned\x125\n" +
 	"\aattempt\x18\x01 \x01(\v2\x1b.mapreduce.v1.TaskAttemptIdR\aattempt\x12\x1b\n" +
 	"\tworker_id\x18\x02 \x01(\tR\bworkerId\x122\n" +
 	"\blocality\x18\x03 \x01(\x0e2\x16.mapreduce.v1.LocalityR\blocality\")\n" +
 	"\n" +
 	"WorkerLost\x12\x1b\n" +
-	"\tworker_id\x18\x01 \x01(\tR\bworkerId\"\v\n" +
+	"\tworker_id\x18\x01 \x01(\tR\bworkerId\"%\n" +
+	"\fJobCancelled\x12\x15\n" +
+	"\x06job_id\x18\x01 \x01(\tR\x05jobId\"\v\n" +
 	"\tRestartedBGZEgithub.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1;mapreducev1b\x06proto3"
 
 var (
@@ -414,36 +493,38 @@ func file_mapreduce_v1_log_proto_rawDescGZIP() []byte {
 	return file_mapreduce_v1_log_proto_rawDescData
 }
 
-var file_mapreduce_v1_log_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_mapreduce_v1_log_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_mapreduce_v1_log_proto_goTypes = []any{
 	(*LogRecord)(nil),             // 0: mapreduce.v1.LogRecord
 	(*JobSubmitted)(nil),          // 1: mapreduce.v1.JobSubmitted
 	(*TaskAssigned)(nil),          // 2: mapreduce.v1.TaskAssigned
 	(*WorkerLost)(nil),            // 3: mapreduce.v1.WorkerLost
-	(*Restarted)(nil),             // 4: mapreduce.v1.Restarted
-	(*ReportTaskRequest)(nil),     // 5: mapreduce.v1.ReportTaskRequest
-	(*timestamppb.Timestamp)(nil), // 6: google.protobuf.Timestamp
-	(*JobSpec)(nil),               // 7: mapreduce.v1.JobSpec
-	(*InputSplit)(nil),            // 8: mapreduce.v1.InputSplit
-	(*TaskAttemptId)(nil),         // 9: mapreduce.v1.TaskAttemptId
-	(Locality)(0),                 // 10: mapreduce.v1.Locality
+	(*JobCancelled)(nil),          // 4: mapreduce.v1.JobCancelled
+	(*Restarted)(nil),             // 5: mapreduce.v1.Restarted
+	(*ReportTaskRequest)(nil),     // 6: mapreduce.v1.ReportTaskRequest
+	(*timestamppb.Timestamp)(nil), // 7: google.protobuf.Timestamp
+	(*JobSpec)(nil),               // 8: mapreduce.v1.JobSpec
+	(*InputSplit)(nil),            // 9: mapreduce.v1.InputSplit
+	(*TaskAttemptId)(nil),         // 10: mapreduce.v1.TaskAttemptId
+	(Locality)(0),                 // 11: mapreduce.v1.Locality
 }
 var file_mapreduce_v1_log_proto_depIdxs = []int32{
 	1,  // 0: mapreduce.v1.LogRecord.job_submitted:type_name -> mapreduce.v1.JobSubmitted
 	2,  // 1: mapreduce.v1.LogRecord.task_assigned:type_name -> mapreduce.v1.TaskAssigned
-	5,  // 2: mapreduce.v1.LogRecord.task_reported:type_name -> mapreduce.v1.ReportTaskRequest
+	6,  // 2: mapreduce.v1.LogRecord.task_reported:type_name -> mapreduce.v1.ReportTaskRequest
 	3,  // 3: mapreduce.v1.LogRecord.worker_lost:type_name -> mapreduce.v1.WorkerLost
-	4,  // 4: mapreduce.v1.LogRecord.restarted:type_name -> mapreduce.v1.Restarted
-	6,  // 5: mapreduce.v1.LogRecord.at:type_name -> google.protobuf.Timestamp
-	7,  // 6: mapreduce.v1.JobSubmitted.job:type_name -> mapreduce.v1.JobSpec
-	8,  // 7: mapreduce.v1.JobSubmitted.splits:type_name -> mapreduce.v1.InputSplit
-	9,  // 8: mapreduce.v1.TaskAssigned.attempt:type_name -> mapreduce.v1.TaskAttemptId
-	10, // 9: mapreduce.v1.TaskAssigned.locality:type_name -> mapreduce.v1.Locality
-	10, // [10:10] is the sub-list for method output_type
-	10, // [10:10] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	5,  // 4: mapreduce.v1.LogRecord.restarted:type_name -> mapreduce.v1.Restarted
+	4,  // 5: mapreduce.v1.LogRecord.job_cancelled:type_name -> mapreduce.v1.JobCancelled
+	7,  // 6: mapreduce.v1.LogRecord.at:type_name -> google.protobuf.Timestamp
+	8,  // 7: mapreduce.v1.JobSubmitted.job:type_name -> mapreduce.v1.JobSpec
+	9,  // 8: mapreduce.v1.JobSubmitted.splits:type_name -> mapreduce.v1.InputSplit
+	10, // 9: mapreduce.v1.TaskAssigned.attempt:type_name -> mapreduce.v1.TaskAttemptId
+	11, // 10: mapreduce.v1.TaskAssigned.locality:type_name -> mapreduce.v1.Locality
+	11, // [11:11] is the sub-list for method output_type
+	11, // [11:11] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_mapreduce_v1_log_proto_init() }
@@ -459,6 +540,7 @@ func file_mapreduce_v1_log_proto_init() {
 		(*LogRecord_TaskReported)(nil),
 		(*LogRecord_WorkerLost)(nil),
 		(*LogRecord_Restarted)(nil),
+		(*LogRecord_JobCancelled)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -466,7 +548,7 @@ func file_mapreduce_v1_log_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_mapreduce_v1_log_proto_rawDesc), len(file_mapreduce_v1_log_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -573,7 +573,12 @@ type JobSpec struct {
 	// file gets at least one, and one that cannot be cut that finely gets
 	// fewer, so the job's map_tasks_total is the M that resulted. 0 means
 	// split_size_bytes decides M. When both are set, num_map_tasks wins.
-	NumMapTasks   uint32 `protobuf:"varint,15,opt,name=num_map_tasks,json=numMapTasks,proto3" json:"num_map_tasks,omitempty"`
+	NumMapTasks uint32 `protobuf:"varint,15,opt,name=num_map_tasks,json=numMapTasks,proto3" json:"num_map_tasks,omitempty"`
+	// Where map output waits for the reduce tasks (ADR 0026): "worker", on the
+	// disk of the worker that wrote it, as in the paper (§3.3), so a lost
+	// worker's completed map tasks run again; or "storage", under the job's
+	// output directory, where it survives the worker. Empty means "worker".
+	Shuffle       string `protobuf:"bytes,16,opt,name=shuffle,proto3" json:"shuffle,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -713,6 +718,13 @@ func (x *JobSpec) GetNumMapTasks() uint32 {
 	return 0
 }
 
+func (x *JobSpec) GetShuffle() string {
+	if x != nil {
+		return x.Shuffle
+	}
+	return ""
+}
+
 // Identity and capabilities of a worker.
 type WorkerInfo struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -723,7 +735,10 @@ type WorkerInfo struct {
 	// Failure or network zone, e.g. a rack or cloud availability zone (§3.4).
 	Zone string `protobuf:"bytes,3,opt,name=zone,proto3" json:"zone,omitempty"`
 	// Number of tasks the worker can run at the same time.
-	Slots         uint32 `protobuf:"varint,4,opt,name=slots,proto3" json:"slots,omitempty"`
+	Slots uint32 `protobuf:"varint,4,opt,name=slots,proto3" json:"slots,omitempty"`
+	// What the worker can run (ADR 0027). Unset means every job, as for the
+	// workers that predate the field.
+	Capabilities  *WorkerCapabilities `protobuf:"bytes,5,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -786,6 +801,88 @@ func (x *WorkerInfo) GetSlots() uint32 {
 	return 0
 }
 
+func (x *WorkerInfo) GetCapabilities() *WorkerCapabilities {
+	if x != nil {
+		return x.Capabilities
+	}
+	return nil
+}
+
+// The jobs a worker can run. The coordinator gives it no task of a job that
+// needs something not listed here (ADR 0027).
+type WorkerCapabilities struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Names of the built-in programs it has, e.g. "wordcount".
+	Programs []string `protobuf:"bytes,1,rep,name=programs,proto3" json:"programs,omitempty"`
+	// Languages of the job files it can load (JobSpec.program_source): "go".
+	JobFileLanguages []string `protobuf:"bytes,2,rep,name=job_file_languages,json=jobFileLanguages,proto3" json:"job_file_languages,omitempty"`
+	// Compression codecs it can read and write, e.g. "zstd". "none" is
+	// implied.
+	Codecs []string `protobuf:"bytes,3,rep,name=codecs,proto3" json:"codecs,omitempty"`
+	// URI schemes of the storage it can reach besides file, e.g. "s3".
+	StorageSchemes []string `protobuf:"bytes,4,rep,name=storage_schemes,json=storageSchemes,proto3" json:"storage_schemes,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *WorkerCapabilities) Reset() {
+	*x = WorkerCapabilities{}
+	mi := &file_mapreduce_v1_types_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WorkerCapabilities) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WorkerCapabilities) ProtoMessage() {}
+
+func (x *WorkerCapabilities) ProtoReflect() protoreflect.Message {
+	mi := &file_mapreduce_v1_types_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WorkerCapabilities.ProtoReflect.Descriptor instead.
+func (*WorkerCapabilities) Descriptor() ([]byte, []int) {
+	return file_mapreduce_v1_types_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *WorkerCapabilities) GetPrograms() []string {
+	if x != nil {
+		return x.Programs
+	}
+	return nil
+}
+
+func (x *WorkerCapabilities) GetJobFileLanguages() []string {
+	if x != nil {
+		return x.JobFileLanguages
+	}
+	return nil
+}
+
+func (x *WorkerCapabilities) GetCodecs() []string {
+	if x != nil {
+		return x.Codecs
+	}
+	return nil
+}
+
+func (x *WorkerCapabilities) GetStorageSchemes() []string {
+	if x != nil {
+		return x.StorageSchemes
+	}
+	return nil
+}
+
 var File_mapreduce_v1_types_proto protoreflect.FileDescriptor
 
 const file_mapreduce_v1_types_proto_rawDesc = "" +
@@ -815,7 +912,7 @@ const file_mapreduce_v1_types_proto_rawDesc = "" +
 	"\x06values\x18\x01 \x03(\v2\".mapreduce.v1.Counters.ValuesEntryR\x06values\x1a9\n" +
 	"\vValuesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\x94\x05\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\xae\x05\n" +
 	"\aJobSpec\x12\x18\n" +
 	"\aprogram\x18\x01 \x01(\tR\aprogram\x12\x16\n" +
 	"\x06inputs\x18\x02 \x03(\tR\x06inputs\x12\x16\n" +
@@ -832,17 +929,24 @@ const file_mapreduce_v1_types_proto_rawDesc = "" +
 	"\x12intermediate_codec\x18\f \x01(\tR\x11intermediateCodec\x12!\n" +
 	"\foutput_codec\x18\r \x01(\tR\voutputCodec\x12%\n" +
 	"\x0eprogram_source\x18\x0e \x01(\tR\rprogramSource\x12\"\n" +
-	"\rnum_map_tasks\x18\x0f \x01(\rR\vnumMapTasks\x1a9\n" +
+	"\rnum_map_tasks\x18\x0f \x01(\rR\vnumMapTasks\x12\x18\n" +
+	"\ashuffle\x18\x10 \x01(\tR\ashuffle\x1a9\n" +
 	"\vParamsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\x16\n" +
-	"\x14_max_skipped_records\"s\n" +
+	"\x14_max_skipped_records\"\xb9\x01\n" +
 	"\n" +
 	"WorkerInfo\x12'\n" +
 	"\x0fshuffle_address\x18\x01 \x01(\tR\x0eshuffleAddress\x12\x12\n" +
 	"\x04host\x18\x02 \x01(\tR\x04host\x12\x12\n" +
 	"\x04zone\x18\x03 \x01(\tR\x04zone\x12\x14\n" +
-	"\x05slots\x18\x04 \x01(\rR\x05slots*N\n" +
+	"\x05slots\x18\x04 \x01(\rR\x05slots\x12D\n" +
+	"\fcapabilities\x18\x05 \x01(\v2 .mapreduce.v1.WorkerCapabilitiesR\fcapabilities\"\x9f\x01\n" +
+	"\x12WorkerCapabilities\x12\x1a\n" +
+	"\bprograms\x18\x01 \x03(\tR\bprograms\x12,\n" +
+	"\x12job_file_languages\x18\x02 \x03(\tR\x10jobFileLanguages\x12\x16\n" +
+	"\x06codecs\x18\x03 \x03(\tR\x06codecs\x12'\n" +
+	"\x0fstorage_schemes\x18\x04 \x03(\tR\x0estorageSchemes*N\n" +
 	"\bTaskKind\x12\x19\n" +
 	"\x15TASK_KIND_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rTASK_KIND_MAP\x10\x01\x12\x14\n" +
@@ -871,31 +975,33 @@ func file_mapreduce_v1_types_proto_rawDescGZIP() []byte {
 }
 
 var file_mapreduce_v1_types_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_mapreduce_v1_types_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_mapreduce_v1_types_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_mapreduce_v1_types_proto_goTypes = []any{
-	(TaskKind)(0),             // 0: mapreduce.v1.TaskKind
-	(TaskState)(0),            // 1: mapreduce.v1.TaskState
-	(Locality)(0),             // 2: mapreduce.v1.Locality
-	(*TaskId)(nil),            // 3: mapreduce.v1.TaskId
-	(*TaskAttemptId)(nil),     // 4: mapreduce.v1.TaskAttemptId
-	(*InputSplit)(nil),        // 5: mapreduce.v1.InputSplit
-	(*PartitionLocation)(nil), // 6: mapreduce.v1.PartitionLocation
-	(*Counters)(nil),          // 7: mapreduce.v1.Counters
-	(*JobSpec)(nil),           // 8: mapreduce.v1.JobSpec
-	(*WorkerInfo)(nil),        // 9: mapreduce.v1.WorkerInfo
-	nil,                       // 10: mapreduce.v1.Counters.ValuesEntry
-	nil,                       // 11: mapreduce.v1.JobSpec.ParamsEntry
+	(TaskKind)(0),              // 0: mapreduce.v1.TaskKind
+	(TaskState)(0),             // 1: mapreduce.v1.TaskState
+	(Locality)(0),              // 2: mapreduce.v1.Locality
+	(*TaskId)(nil),             // 3: mapreduce.v1.TaskId
+	(*TaskAttemptId)(nil),      // 4: mapreduce.v1.TaskAttemptId
+	(*InputSplit)(nil),         // 5: mapreduce.v1.InputSplit
+	(*PartitionLocation)(nil),  // 6: mapreduce.v1.PartitionLocation
+	(*Counters)(nil),           // 7: mapreduce.v1.Counters
+	(*JobSpec)(nil),            // 8: mapreduce.v1.JobSpec
+	(*WorkerInfo)(nil),         // 9: mapreduce.v1.WorkerInfo
+	(*WorkerCapabilities)(nil), // 10: mapreduce.v1.WorkerCapabilities
+	nil,                        // 11: mapreduce.v1.Counters.ValuesEntry
+	nil,                        // 12: mapreduce.v1.JobSpec.ParamsEntry
 }
 var file_mapreduce_v1_types_proto_depIdxs = []int32{
 	0,  // 0: mapreduce.v1.TaskId.kind:type_name -> mapreduce.v1.TaskKind
 	3,  // 1: mapreduce.v1.TaskAttemptId.task:type_name -> mapreduce.v1.TaskId
-	10, // 2: mapreduce.v1.Counters.values:type_name -> mapreduce.v1.Counters.ValuesEntry
-	11, // 3: mapreduce.v1.JobSpec.params:type_name -> mapreduce.v1.JobSpec.ParamsEntry
-	4,  // [4:4] is the sub-list for method output_type
-	4,  // [4:4] is the sub-list for method input_type
-	4,  // [4:4] is the sub-list for extension type_name
-	4,  // [4:4] is the sub-list for extension extendee
-	0,  // [0:4] is the sub-list for field type_name
+	11, // 2: mapreduce.v1.Counters.values:type_name -> mapreduce.v1.Counters.ValuesEntry
+	12, // 3: mapreduce.v1.JobSpec.params:type_name -> mapreduce.v1.JobSpec.ParamsEntry
+	10, // 4: mapreduce.v1.WorkerInfo.capabilities:type_name -> mapreduce.v1.WorkerCapabilities
+	5,  // [5:5] is the sub-list for method output_type
+	5,  // [5:5] is the sub-list for method input_type
+	5,  // [5:5] is the sub-list for extension type_name
+	5,  // [5:5] is the sub-list for extension extendee
+	0,  // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_mapreduce_v1_types_proto_init() }
@@ -910,7 +1016,7 @@ func file_mapreduce_v1_types_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_mapreduce_v1_types_proto_rawDesc), len(file_mapreduce_v1_types_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   9,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

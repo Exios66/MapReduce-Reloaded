@@ -3,17 +3,15 @@ go/internal/statusweb: a page for people, refreshed every few seconds, and
 Prometheus metrics at /metrics, with the same metric names and labels as
 the Go coordinator, so one dashboard reads either."""
 
-import contextlib
 import html
 import json
-import socket
-import threading
 import time
 from collections.abc import Callable
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from mapreduce_reloaded import promtext
 from mapreduce_reloaded.coordinator.server import (
     OUTCOME_COMPLETED,
     OUTCOME_FAILED,
@@ -21,18 +19,8 @@ from mapreduce_reloaded.coordinator.server import (
     Status,
 )
 from mapreduce_reloaded.gen.mapreduce.v1 import coordinator_pb2, types_pb2
-
-# The Content-Type of a /metrics response: the text format, version 0.0.4.
-CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
-
-# How long a client may take to send its request, in seconds, as the Go
-# server's ReadHeaderTimeout: a stalled one would hold a thread forever.
-READ_TIMEOUT = 5.0
-
-
-def label(v: str) -> str:
-    """Quotes v as a label value, as go/internal/promtext.Label."""
-    return '"' + v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+from mapreduce_reloaded.net import READ_TIMEOUT, serve_http
+from mapreduce_reloaded.promtext import CONTENT_TYPE, label
 
 
 def duration(j: coordinator_pb2.GetJobStatusResponse, now: float) -> int | None:
@@ -89,7 +77,7 @@ def metrics(st: Status) -> bytes:
 
     def family(name: str, help: str):
         """Adds HELP and gauge TYPE declarations for a metric family."""
-        lines.extend([f"# HELP {name} {help}", f"# TYPE {name} gauge"])
+        lines.extend(promtext.family(name, "gauge", help))
 
     family("mr_workers", "Live workers.")
     lines.append(f"mr_workers {len(st.workers)}")
@@ -195,7 +183,7 @@ h2 {
 .state-reducing { color: var(--purple); }
 .state-succeeded { color: var(--green); }
 .state-failed { color: var(--red); }
-.state-pending, .state-unspecified { color: var(--muted); }
+.state-cancelled, .state-pending, .state-unspecified { color: var(--muted); }
 .phases {
   display: grid; grid-template-columns: 3.2em 1fr auto; gap: 4px 10px;
   align-items: center; margin-top: 8px;
@@ -243,6 +231,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .badge::before { content: "\\25CF\\00a0"; }
 .state-succeeded::before { content: "\\2713\\00a0"; }
 .state-failed::before { content: "\\2715\\00a0"; }
+.state-cancelled::before { content: "\\2298\\00a0"; }
 .state-pending::before, .state-unspecified::before { content: "\\25CB\\00a0"; }
 .age { color: var(--muted); }
 .table-wrap {
@@ -636,38 +625,6 @@ def handler(source: Callable[[], Status]) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
-class _Server(ThreadingHTTPServer):
-    daemon_threads = True
-
-
-class _Server6(_Server):
-    """Listens on IPv6 and, for "::", on IPv4 too, as Go's net.Listen."""
-
-    address_family = socket.AF_INET6
-
-    def server_bind(self):
-        """Binds IPv6, attempting to accept IPv4 on the same socket.
-        Ignores OSError when enabling IPv4; bind errors propagate."""
-        with contextlib.suppress(OSError):
-            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-        super().server_bind()
-
-
 def serve(address: tuple[str, int], source: Callable[[], Status]) -> ThreadingHTTPServer:
-    """Serves the status page and metrics at address, such as ("", 8080), on
-    a daemon thread, and returns the server; port 0 picks a free one. An
-    empty host means every interface, over IPv6 and IPv4, or IPv4 alone
-    where the host has no IPv6; a host such as "::1" is IPv6. Stop it with
-    shutdown and server_close. Raises OSError if it cannot listen."""
-    host, port = address
-    if ":" in host:
-        srv = _Server6(address, handler(source))
-    elif host:
-        srv = _Server(address, handler(source))
-    else:
-        try:
-            srv = _Server6(("::", port), handler(source))
-        except OSError:
-            srv = _Server(address, handler(source))
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv
+    """Serves the status page and metrics at address, as net.serve_http does."""
+    return serve_http(address, handler(source))

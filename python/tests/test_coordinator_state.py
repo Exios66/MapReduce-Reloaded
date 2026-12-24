@@ -30,7 +30,17 @@ _clock = itertools.count(1)
 def outputs(i, r):
     """Returns a valid output list for map task i of a job with r reduce tasks."""
     return [
-        types_pb2.PartitionLocation(map_index=i, partition=p, uri="file:///map-output")
+        types_pb2.PartitionLocation(map_index=i, partition=p, worker_address="worker:7070")
+        for p in range(r)
+    ]
+
+
+def shared_outputs(i, r, attempt):
+    """outputs for a map task that wrote to shared storage."""
+    return [
+        types_pb2.PartitionLocation(
+            map_index=i, partition=p, uri=f"file:///out/_temporary/map-{i}-r-{p}.attempt-{attempt}"
+        )
         for p in range(r)
     ]
 
@@ -151,6 +161,53 @@ def test_fail_with_lost_output():
     # Only the failures that were not lost map output count against r0.
     assert tt.failures(R0) == 1
     check_counts(tt)
+
+
+def test_reset_worker_keeps_shared_output():
+    """Map output in shared storage survives the worker that wrote it, so only
+    the lost worker's running attempts and local outputs run again (ADR 0026)."""
+    tt = TaskTable(3, 2)
+    m2 = Task(MAP, 2)
+    assert tt.complete(M0, assign(tt, M0, "w1"), "w1", shared_outputs(0, 2, 0))
+    assert tt.complete(M1, assign(tt, M1, "w1"), "w1", outputs(1, 2))
+    assign(tt, m2, "w1")
+    assert tt.reset_worker("w1") == [M1, m2]
+    assert tt.state(M0) == COMPLETED
+    check_counts(tt)
+
+
+def test_fail_with_lost_shared_output():
+    """A reduce that finds a map output missing from shared storage sends that
+    map task back to idle, if the output is still the task's. Each loss counts
+    as a failed attempt of the map task, so that storage which loses every
+    file cannot keep the job running for ever (ADR 0026)."""
+    tt = TaskTable(1, 1)
+    for n in range(2):
+        attempt = assign(tt, M0, "w1")
+        tt.complete(M0, attempt, "w1", shared_outputs(0, 1, attempt))
+        elsewhere = types_pb2.PartitionLocation(uri="file:///elsewhere", worker_address="w1:7000")
+        for loc in (types_pb2.PartitionLocation(), shared_outputs(0, 1, 99)[0], elsewhere):
+            tt.fail(R0, assign(tt, R0, "w2"), "w2", lost(loc))
+            assert tt.state(M0) == COMPLETED
+        tt.fail(R0, assign(tt, R0, "w2"), "w2", lost(tt.sources(0)[0]))
+        assert tt.state(M0) == IDLE and tt.failures(M0) == n + 1
+        check_counts(tt)
+    assert tt.failures(R0) == 0
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_done_without_lost_maps(legacy):
+    """Once every reduce task has completed nothing will read map output
+    again, so a job whose worker then died is done, and does not run its map
+    tasks again (§3.3). A log written before that rule replays by the old one."""
+    tt = TaskTable(1, 1)
+    tt.legacy = legacy
+    tt.complete(M0, assign(tt, M0, "w1"), "w1", outputs(0, 1))
+    a = assign(tt, R0, "w2")
+    tt.reset_worker("w1")
+    assert tt.state(M0) == IDLE and not tt.done()
+    tt.complete(R0, a, "w2")
+    assert tt.done() != legacy
 
 
 def test_fail_with_crash():
@@ -449,7 +506,7 @@ def test_errors():
     with pytest.raises(ValueError, match="assign"):
         tt.assign(M0, "w3", 0.0)  # backed a task up twice
     nowhere = outputs(0, 2)
-    nowhere[1].uri = ""
+    nowhere[1].worker_address = ""
     for bad in (outputs(0, 1), outputs(1, 2), nowhere, [None, None], []):
         with pytest.raises(ValueError):
             tt.complete(M0, a, "w1", bad)
@@ -495,7 +552,8 @@ def test_invariants(seed):
                 assert assign(tt, nxt, w) == attempts.get(nxt, 0)
                 attempts[nxt] = attempts.get(nxt, 0) + 1
         elif op == 1:
-            if tt.complete(id, rng.randrange(3), rng.choice(workers), outputs(id.index, r)):
+            outs = rng.choice([outputs(id.index, r), shared_outputs(id.index, r, 0)])
+            if tt.complete(id, rng.randrange(3), rng.choice(workers), outs):
                 assert before == IN_PROGRESS
         elif op == 2:
             tt.fail(id, rng.randrange(3), rng.choice(workers))
@@ -516,7 +574,11 @@ def check_counts(tt):
             assert (ts.state == IN_PROGRESS) == bool(ts.running) and len(ts.running) <= 2
         return sum(ts.state == COMPLETED for ts in tasks)
 
-    assert tt.progress() == (count(tt._maps), count(tt._reduces))
+    assert (tt._maps_done, tt._reduces_done) == (count(tt._maps), count(tt._reduces))
+    assert tt.progress() == (
+        len(tt._maps) if tt.done() else tt._maps_done,
+        tt._reduces_done,
+    )
     for ts in tt._maps:
         assert (ts.state == COMPLETED) == bool(ts.outputs)
 

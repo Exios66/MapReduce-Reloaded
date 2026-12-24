@@ -24,6 +24,9 @@ worker B: reduce 1 ──FetchPartition(job, map 0, partition 1)──► A
   in every `PartitionLocation` it reports. A reducer fetches from
   `worker_address`, or reads `uri` from shared storage when it is empty
   (`worker -listen ""` with a shared `-work-dir`).
+- **`mr submit -shuffle storage`** makes a job keep its map output beside its
+  output, in `/data` or S3, where reducers read it by `uri` and it outlives
+  the worker that wrote it ([ADR 0026](../design/0026-durable-shuffle.md)).
 
 ## When a fetch breaks
 

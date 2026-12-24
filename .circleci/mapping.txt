@@ -85,6 +85,7 @@
 ^\.claude/.*\.py$ run-python
 ^docs/.*\.py$ run-python
 ^deploy/compose/README\.md$ run-python
+^deploy/docker/python-worker\.Dockerfile$ run-python
 ^deploy/compose/.*\.yaml$ run-python
 ^deploy/compose/monitoring/ run-python
 ^examples/ run-python

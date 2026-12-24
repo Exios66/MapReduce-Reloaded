@@ -49,7 +49,7 @@ wait_done() {
     local s
     for _ in $(seq 600); do
         s=$(state "$1" || true)
-        case $s in SUCCEEDED | FAILED) break ;; esac
+        case $s in SUCCEEDED | FAILED | CANCELLED) break ;; esac
         sleep 0.5
     done
     bin/mr status "$1"
@@ -68,7 +68,7 @@ disturbed_ready() {
     local maps
     for _ in $(seq 600); do
         case $(state "$1") in
-        SUCCEEDED | FAILED) return 1 ;;
+        SUCCEEDED | FAILED | CANCELLED) return 1 ;;
         esac
         maps=$(maps_done "$1")
         case $maps in

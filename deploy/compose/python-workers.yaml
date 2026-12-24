@@ -1,0 +1,32 @@
+# Override for a mixed cluster (ADR 0027): two Go and two Python workers, in
+# the memory and CPUs of the usual four Go ones. Jobs submitted as a Go job
+# file, or over s3:// names, run on the Go workers only.
+# docker compose -p mapreduce -f compose.yaml -f python-workers.yaml up -d --build
+services:
+  worker:
+    deploy:
+      replicas: 2
+
+  python-worker:
+    image: mapreduce-reloaded-python
+    build:
+      context: ../../python
+      dockerfile: ../deploy/docker/python-worker.Dockerfile
+    command: [-coordinator, "coordinator:7070", -http, ":8081", -min-free-mib, "2048"]
+    mem_limit: 768m
+    cpus: 1
+    deploy:
+      replicas: 2
+    depends_on: [coordinator]
+    networks:
+      default:
+        aliases: [worker] # Prometheus scrapes every address of this name
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    volumes:
+      - ../../data:/data
+      - ../../testdata/corpus:/corpus:ro
+      - output:/out

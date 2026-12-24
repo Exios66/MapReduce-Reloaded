@@ -34,8 +34,10 @@ func (a attempt) task() Task { return Task{a.id.GetTask().GetKind(), a.id.GetTas
 type model struct {
 	job      string
 	m, r     int
-	ended    bool // succeeded or failed
+	shared   bool // map output goes to shared storage, where it outlives its worker
+	ended    bool // succeeded, failed or cancelled
 	failed   bool // a fatal failure ended it
+	stopped  bool // a client cancelled it
 	done     map[Task]bool
 	doneBy   map[Task]string           // the worker whose map output is used
 	counts   map[Task]map[string]int64 // of each task's last accepted attempt
@@ -72,8 +74,9 @@ func (md *model) total() map[string]int64 {
 
 // TestModel drives the coordinator's RPCs with random calls from several
 // workers, against a model of the job: duplicate, late and stale reports,
-// failures with and without a bad record, lost map output, workers that
-// expire, jobs of different shapes, and restarts from the log. After each
+// failures with and without a bad record, map output lost from workers and
+// from shared storage, workers that expire, jobs of different shapes, some of
+// them cancelled, and restarts from the log. After each
 // call it checks the reply and the job's status against the model, and
 // after each restart that the recovered state equals the state before it.
 func TestModel(t *testing.T) {
@@ -128,7 +131,7 @@ func runModel(t *testing.T, seed uint64) {
 		}
 		st, _ := s.GetJobStatus(ctx, &pb.GetJobStatusRequest{JobId: sub.GetJobId()})
 		md = &model{
-			job: sub.GetJobId(), m: int(st.GetMapTasksTotal()), r: r,
+			job: sub.GetJobId(), m: int(st.GetMapTasksTotal()), r: r, shared: rng.IntN(2) == 0,
 			done: map[Task]bool{}, doneBy: map[Task]string{}, counts: map[Task]map[string]int64{},
 			live: map[string]attempt{}, issued: map[string]bool{}, reported: map[string]bool{},
 			given: map[string]attempt{},
@@ -171,7 +174,7 @@ func runModel(t *testing.T, seed uint64) {
 			md.ended, md.failed = true, true
 		case req.GetFailure().GetLostOutput() != nil:
 			lost := Task{mapKind, req.GetFailure().GetLostOutput().GetMapIndex()}
-			if md.done[lost] && md.doneBy[lost] == req.GetFailure().GetLostOutput().GetWorkerAddress() {
+			if md.done[lost] && proto.Equal(req.GetFailure().GetLostOutput(), md.output(lost, a.task().Index)) {
 				md.done[lost] = false
 			}
 		}
@@ -241,7 +244,7 @@ func runModel(t *testing.T, seed uint64) {
 				var outs []*pb.PartitionLocation
 				if a.task().Kind == mapKind {
 					for p := range md.r {
-						outs = append(outs, &pb.PartitionLocation{MapIndex: a.task().Index, Partition: uint32(p), Uri: "file:///m", WorkerAddress: a.worker})
+						outs = append(outs, md.location(a.task(), uint32(p), a.worker))
 					}
 				}
 				req.Outcome = &pb.ReportTaskRequest_Success{Success: &pb.TaskSuccess{
@@ -255,9 +258,9 @@ func runModel(t *testing.T, seed uint64) {
 				req.Outcome = &pb.ReportTaskRequest_Failure{Failure: failure}
 			case f < 9 && a.task().Kind == reduceKind:
 				lost := uint32(rng.IntN(md.m))
-				req.Outcome = &pb.ReportTaskRequest_Failure{Failure: &pb.TaskFailure{Message: "fetch", LostOutput: &pb.PartitionLocation{
-					MapIndex: lost, Partition: a.task().Index, WorkerAddress: md.doneBy[Task{mapKind, lost}],
-				}}}
+				req.Outcome = &pb.ReportTaskRequest_Failure{Failure: &pb.TaskFailure{
+					Message: "fetch", LostOutput: md.output(Task{mapKind, lost}, a.task().Index),
+				}}
 			case rng.IntN(8) == 0:
 				req.Outcome = &pb.ReportTaskRequest_Failure{Failure: &pb.TaskFailure{Message: "bad job", Fatal: true}}
 			default:
@@ -313,11 +316,18 @@ func runModel(t *testing.T, seed uint64) {
 			}
 			clear(md.live)
 			for task, w := range md.doneBy {
-				if slices.Contains(md.workers, w) && md.done[task] && !md.ended {
+				if !md.shared && slices.Contains(md.workers, w) && md.done[task] && !md.ended {
 					md.done[task] = false
 				}
 			}
 			md.workers = nil
+
+		case op < 19 && rng.IntN(4) == 0: // a client cancels the job
+			resp, err := s.CancelJob(ctx, &pb.CancelJobRequest{JobId: md.job})
+			if err != nil || resp.GetStatus().GetState() != pb.JobState_JOB_STATE_CANCELLED {
+				fail("step %d: cancel: %v, %v", step, resp, err)
+			}
+			md.ended, md.stopped = true, true
 
 		default: // the coordinator restarts from its log
 			before := snapshot(t, s, md.job)
@@ -340,6 +350,20 @@ func runModel(t *testing.T, seed uint64) {
 	}
 }
 
+// location is where partition p of map task t is once worker w has run it.
+func (md *model) location(t Task, p uint32, w string) *pb.PartitionLocation {
+	loc := &pb.PartitionLocation{MapIndex: t.Index, Partition: p, WorkerAddress: w}
+	if md.shared {
+		loc.WorkerAddress, loc.Uri = "", fmt.Sprintf("file:///out/map-%d-r-%d.%s", t.Index, p, w)
+	}
+	return loc
+}
+
+// output is where partition p of map task t was last written.
+func (md *model) output(t Task, p uint32) *pb.PartitionLocation {
+	return md.location(t, p, md.doneBy[t])
+}
+
 func (md *model) stash(k string, a attempt) { md.given[k] = a }
 
 func (md *model) stale(k string) attempt { return md.given[k] }
@@ -359,6 +383,10 @@ func (md *model) check(t *testing.T, seed uint64, step int, s *Server) {
 			reduces++
 		}
 	}
+	succeeded := int(reduces) == md.r // which every map task had been done for
+	if succeeded {
+		maps = uint32(md.m)
+	}
 	if st.GetMapTasksCompleted() != maps || st.GetReduceTasksCompleted() != reduces {
 		t.Fatalf("seed %d step %d: status says %d maps and %d reduces done, the model %d and %d",
 			seed, step, st.GetMapTasksCompleted(), st.GetReduceTasksCompleted(), maps, reduces)
@@ -366,12 +394,13 @@ func (md *model) check(t *testing.T, seed uint64, step int, s *Server) {
 	if got, want := st.GetCounters().GetValues(), md.total(); !sameCounts(got, want) {
 		t.Fatalf("seed %d step %d: counters %v, want %v", seed, step, got, want)
 	}
-	succeeded := int(maps) == md.m && int(reduces) == md.r
 	state := st.GetState()
 	var ok bool
 	switch {
 	case md.failed:
 		ok = state == pb.JobState_JOB_STATE_FAILED
+	case md.stopped:
+		ok = state == pb.JobState_JOB_STATE_CANCELLED
 	case succeeded:
 		ok = state == pb.JobState_JOB_STATE_SUCCEEDED
 		md.ended = true
@@ -381,8 +410,15 @@ func (md *model) check(t *testing.T, seed uint64, step int, s *Server) {
 		ok = state == pb.JobState_JOB_STATE_MAPPING
 	}
 	if !ok {
-		t.Fatalf("seed %d step %d: state %v with %d/%d maps and %d/%d reduces done, failed %v",
-			seed, step, state, maps, md.m, reduces, md.r, md.failed)
+		t.Fatalf("seed %d step %d: state %v with %d/%d maps and %d/%d reduces done, failed %v, cancelled %v",
+			seed, step, state, maps, md.m, reduces, md.r, md.failed, md.stopped)
+	}
+	list, err := s.ListJobs(ctx, &pb.ListJobsRequest{})
+	if err != nil || len(list.GetJobs()) == 0 {
+		t.Fatalf("seed %d step %d: list %v, %v", seed, step, list, err)
+	}
+	if last := list.GetJobs()[len(list.GetJobs())-1].GetStatus(); last.GetJobId() != md.job || last.GetState() != state {
+		t.Fatalf("seed %d step %d: the last job listed is %v, want %s, %v", seed, step, last, md.job, state)
 	}
 }
 

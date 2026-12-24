@@ -74,6 +74,8 @@ is `info`. The events, at `info` unless noted:
 | Coordinator | `task attempt finished` | the same, and `accepted` (false: a twin finished first) |
 | Coordinator | `task attempt failed` (`warn`) | the same, and `err`, `fatal`, `lost_output`, `bad_record` |
 | Coordinator | `job succeeded`, `job failed` (`error`) | `job`, `seconds`, and `err` for a failure |
+| Coordinator | `job cancelled` | `job`, `seconds` |
+| Coordinator | `no worker can run the job; it waits for one that can` (`warn`) | `job`, `missing` |
 | Coordinator | `worker lost` (`warn`), `heartbeat from an unknown worker; told to register again` | `worker` |
 | Coordinator | `attempt told to stop` (`debug`) | `worker`, `job`, `kind`, `index`, `attempt` |
 | Worker | `registered`, `task started`, `task ended` | `worker`, `job`, `task`; `task ended` has `seconds` and `ok` |

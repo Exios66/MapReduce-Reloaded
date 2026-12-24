@@ -35,13 +35,14 @@ a slow or dead worker without a reducer waiting forever.
 4. **A lost output is reported.** If a fetch ends with `Unavailable`,
    `NotFound` or `DeadlineExceeded`, the reduce attempt fails with
    `TaskFailure.lost_output` set. `TaskTable.Fail` makes that map task idle,
-   but only if its output is still at the address reported. Two cases are
-   not covered: an output on shared storage, which has no address, and an
-   output that fails its checksum, which fails the reduce attempt without
-   being reported as lost.
+   but only if its output is still at the address reported. An output in
+   shared storage that is missing, and one of either kind that is damaged,
+   such as by a failed checksum, are reported the same way (ADR 0026).
 5. **Shared storage is a second path.** With `worker -listen ""` and a
    shared `-work-dir`, a location has no `worker_address`, and the reducer
-   opens `PartitionLocation.uri` as a file.
+   opens `PartitionLocation.uri` as a file. A job can also ask for its map
+   output to be kept beside its output, on any storage
+   ([ADR 0026](0026-durable-shuffle.md)).
 
 ## Alternatives rejected
 
@@ -62,6 +63,5 @@ a slow or dead worker without a reducer waiting forever.
   gone reports it, so neither path depends on the other.
 - Memory is bounded on both sides: one chunk in flight, plus one MRKV block
   in the reader.
-- Map output is removed only when the worker exits without `-work-dir`.
-  Removing a job's files when it ends needs a message from the coordinator
-  to the workers, which does not exist yet.
+- A worker removes a job's map output once the coordinator says that the job
+  has ended ([ADR 0017](0017-disk-and-memory-bounds.md)).

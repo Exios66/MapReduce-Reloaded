@@ -61,11 +61,11 @@ volumes.
 | Data | Text and key/value formats; zstd and Snappy for intermediate and output data |
 | Jobs | A job is one Go file the workers interpret; nothing to compile or upload |
 | Operations | Status page, Prometheus metrics, Grafana dashboard, chaos test with seeded worker kills and coordinator crashes |
-| Languages | Go cluster; Python reference implementation and a coordinator tested with Go workers; the same bytes for the same uncompressed job |
+| Languages | Go cluster; Python reference implementation, with a coordinator and a worker that mix with the Go ones ([interoperability](docs/interop.md)); the same bytes for the same uncompressed job |
 
-Phases 0–4 and 7, and the first part of Phase 6 (#41, #42 and LATE speculation, #284), are done; Python workers and full Go↔Python
-interoperability (Phase 5) are stretch goals — the Python-coordinator/Go-worker
-combination is already tested (`make py-e2e`). See the [roadmap](docs/roadmap.md)
+Phases 0–4 and 7, and the first part of Phase 6 (#41, #42, #43 and LATE speculation, #284), are done. In Phase 5, Python has a
+coordinator and a worker, tested in every mix with the Go ones
+(`make py-e2e`); Python functions on Go workers (#38) are a stretch goal. See the [roadmap](docs/roadmap.md)
 and the [final report](docs/report.md).
 
 ## Results
@@ -193,8 +193,10 @@ is logged before the reply, so a restarted coordinator resumes the job.
 
 ```text
 mr run -local [job flags] <program | job.go> <output-dir> <inputs>
-mr submit [-coordinator addr] [-max-skipped N] [-wait] [job flags] <program | job.go> <output-dir> <inputs>
+mr submit [-coordinator addr] [-max-skipped N] [-shuffle worker|storage] [-wait] [job flags] <program | job.go> <output-dir> <inputs>
 mr status [-coordinator addr] <job-id>
+mr cancel [-coordinator addr] <job-id>
+mr list [-coordinator addr]
 mr upload <local files, dirs or globs...> </data/dir>
 mr cat </data/output-dir>
 ```
@@ -204,8 +206,12 @@ mr cat </data/output-dir>
 | `-m M` | The number of map tasks to ask for. The input is cut into M splits by size, but each non-empty file gets at least one (more files than M means one task per file), and a file too small to split that finely gets fewer; `mr submit` prints the resulting count. Default: one per 64 MiB |
 | `-r R` | Number of reduce tasks and output files. Default: 2 per worker |
 | `-wait` | Wait for the job and print its status and counters |
+| `-shuffle storage` | Keep map output with the job's output instead of on the worker that made it, so a lost worker costs no finished map task ([ADR 0026](docs/design/0026-durable-shuffle.md)). Default: `worker` |
 | `-combiner=false` | Do not run the job's `Combine` |
 | `-param name=value` | A parameter for the job's code; repeatable |
+
+`mr list` prints one line per job the coordinator still knows, and
+`mr cancel` stops a running one, so that the next can start.
 
 Inputs are files or quoted globs, or `s3://` URIs on a cluster with an
 object store. `-input-format text|kv`, `-output-format text|kv` and
@@ -259,7 +265,7 @@ diff -r /tmp/wc /tmp/wc-py && echo identical
 ```text
 proto/     gRPC/protobuf contract shared by Go and Python
 go/        Go implementation: coordinator, worker, mr, example programs
-python/    Python reference implementation: API, file format, local mode, coordinator
+python/    Python reference implementation: API, file format, local mode, coordinator, worker
 deploy/    Dockerfile, Compose cluster, Prometheus and Grafana
 bench/     data generators, benchmark harness and the evaluation
 scripts/   code generation, the end-to-end test, test-data generators

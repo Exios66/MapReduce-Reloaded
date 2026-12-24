@@ -51,7 +51,7 @@ wait_job() {
     local state=
     for _ in $(seq 2400); do
         state=$("$mr" status "$1" 2>/dev/null) && state=${state%%$'\n'*} && state=${state##*$'\t'}
-        case $state in SUCCEEDED | FAILED) break ;; esac
+        case $state in SUCCEEDED | FAILED | CANCELLED) break ;; esac
         sleep 0.25
     done
     echo "${state:-UNKNOWN}"

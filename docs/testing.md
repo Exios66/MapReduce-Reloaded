@@ -17,7 +17,7 @@ rows marked "no" (Docker, S3, extended chaos, fuzz, flaky, benchmarks).
 | Chaos, seeded | `go test ./internal/worker -run TestChaos -chaos.runs=50` | 3 seeds | `TestChaos`, `TestChaosPrograms` (#155) |
 | Coordinator model | `go test ./internal/coordinator -run TestModel -model.runs=300` | 15 seeds | `model_test.go` (#154) |
 | Processes on localhost, with a SIGKILLed worker and coordinator | `go test ./internal/e2e` | yes | #151 |
-| Python coordinator, Go workers | `make py-e2e` | yes, but they skip if Go cannot build them; `make py-e2e`, run by CI's `go` job, sets `MR_REQUIRE_GO`, so a skip fails | `python/tests/test_coordinator_e2e.py`, #36 |
+| Go and Python in one cluster | `make py-e2e` | yes, but they skip if Go cannot build them; `make py-e2e`, run by CI's `go` job, sets `MR_REQUIRE_GO`, so a skip fails | `python/tests/test_coordinator_e2e.py`, `python/tests/test_interop_e2e.py`, [interoperability](interop.md) |
 | Storage contract | `go test ./internal/storage` | yes; `make e2e-s3` adds a real gateway | #156 |
 | Fuzz | `make fuzz` (`FUZZTIME`, default 20s a target) | stored seeds only | #152 |
 | Flaky tests | `make flaky` | no | #157 |
@@ -44,20 +44,21 @@ runs the tests and prints each package's coverage beside its floor.
 
 Measured on 2026-11-07:
 
-- Go (measured again on 2026-11-12): 92.0% of 3,315 statements in 31 checked packages. The lowest are
+- Go (measured again on 2026-12-24): 92.4% of 3,451 statements in 31 checked packages. The lowest are
   `tools/mutate` (28.7%; the rest of it runs `go test` on each mutant, in
-  `make mutate`), then `internal/wal` (86.9%), `cmd/mr` (88.2%),
-  `cmd/worker` (88.5%) and `examples/invertedindex` (89.5%). Unchecked: the generated protobuf code, the S3 test
+  `make mutate`), then `internal/wal` (86.9%), `cmd/worker` (87.7%),
+  `cmd/mr` (89.1%) and `examples/invertedindex` (89.5%). Unchecked: the generated protobuf code, the S3 test
   server, `examples/internal/run` (a test helper) and `examples/wordcount`,
   which the cluster, local and golden tests run as their reference.
-- Python (measured again on 2026-11-16): 99.7% of 2,288 statements in 5
+- Python (measured again on 2026-12-24): 99.7% of 3,311 statements in 6
   checked packages, the generated protobuf code left out. The value depends
-  on the host: four of the seven lines missed are the IPv6 listener in
-  `coordinator/statusweb.py`, which `test_serve_ipv6` reaches only on a host
-  with an IPv6 loopback address, such as the course VM (99.9% there). The
-  other three are two guards in the status page's timeline for an attempt
-  with no time window, and the coordinator dropping a job's oldest attempt
-  once it holds `MAX_ATTEMPTS`.
+  on the host: four of the nine lines missed are the IPv6 listener in
+  `net.py`, which `test_serve_ipv6` reaches only on a host with an IPv6
+  loopback address, such as the course VM. The others are two guards in the
+  status page's timeline for an attempt with no time window, the coordinator
+  dropping a job's oldest attempt once it holds `MAX_ATTEMPTS`, and two
+  errors that the worker passes on: one from locking its work directory, and
+  a call cancelled by nobody.
   `tests/test_edges.py` covers the last error paths: the MRKV writer's
   `MAX_BLOCK_SIZE` checks, a bad Snappy length prefix, a write that
   accepts no bytes, and others.

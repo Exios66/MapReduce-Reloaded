@@ -1,0 +1,45 @@
+# ADR 0028: Clients can cancel a job and list jobs
+
+Date: 2026-12-24. Status: accepted. Issue: part of #52.
+
+## Context
+
+The coordinator runs one job at a time and rejects a submission while one is
+running. A job submitted by mistake could be ended only by restarting the
+coordinator without its log, which also forgets every other job. A client
+that lost its job ID could find it only on the status page.
+
+## Decision
+
+1. **`CancelJob` ends the running job.** The coordinator logs `JobCancelled`
+   before it changes anything, as for every decision
+   ([ADR 0007](0007-write-ahead-log.md)), so a cancel that returns
+   `Unavailable` has not happened and one that succeeds survives a restart.
+2. **Cancelled is a state of its own**, `JOB_STATE_CANCELLED`, beside
+   succeeded and failed, in `mr status` and on the status page.
+3. **Cancelling again succeeds**, so a client may retry. A job that ended
+   another way is `FailedPrecondition`, and an unknown one `NotFound`.
+4. **Workers hear it in their next heartbeat**, through the existing answer
+   that names attempts to stop. The job's `_temporary` directory is removed.
+   Parts that finished reduce tasks have already committed stay, as they do
+   when a job fails.
+5. **`ListJobs` returns the jobs the coordinator remembers**, oldest first,
+   with state and progress but not counters. `-keep-jobs` bounds it.
+6. **`mr cancel JOB` and `mr list` call them.**
+
+## Consequences
+
+- The next job can start as soon as the cancel returns, while workers are
+  still stopping the old attempts. The reports of those attempts are ignored.
+- Anyone who can reach the coordinator can cancel any job. That is the trust
+  model already in place ([ADR 0018](0018-trust-model.md)): the same client
+  could already submit code to run.
+
+## Alternatives rejected
+
+- **Reporting a cancelled job as failed.** A script could not tell a decision
+  from an error, and `mr submit -wait` would print a failure without a cause.
+- **Removing the finished parts too.** The output directory may hold files
+  the job did not write, and a failed job already leaves its parts.
+- **A queue of jobs, fair scheduling and a REST API**, the rest of #52. They
+  change how tasks are assigned, and remain stretch work.
