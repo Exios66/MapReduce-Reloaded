@@ -91,7 +91,9 @@ class _Task:
     worker: str = ""  # worker of the accepted attempt, once completed
     outputs: list = field(default_factory=list)  # map tasks: one per partition, once completed
     crashes: dict[int, int] = field(default_factory=dict)  # attempts that crashed on each record
-    failures: int = 0  # failed attempts, except fetches of lost map output
+    # Failed attempts, except fetches of lost map output, and losses of its
+    # output from shared storage.
+    failures: int = 0
     skip: list[int] = field(default_factory=list)  # records later attempts skip
 
     def can_back_up(self, worker: str) -> bool:
@@ -136,8 +138,10 @@ class _Task:
         self.state = IDLE
         return True
 
-    def reset(self):
-        self.state, self.worker, self.outputs = IDLE, "", []
+    def on_worker(self) -> bool:
+        """Reports whether a completed map task's output is on the disk of the
+        worker that wrote it, and not in shared storage."""
+        return any(o.worker_address for o in self.outputs)
 
 
 class TaskTable:
@@ -149,10 +153,11 @@ class TaskTable:
 
     A task returns to IDLE when its last running attempt fails or its worker
     is lost. A completed map task also returns to IDLE when its worker is
-    lost or a reduce task cannot fetch its output, since that output was on
-    the worker's disk; a completed reduce task's output is in the global
-    file system, so it stays done (§3.3). The first attempt to complete
-    wins; later reports are rejected.
+    lost, if its output was on the worker's disk, or when a reduce task
+    cannot fetch its output. Output in shared storage outlives the worker
+    (ADR 0026), as a completed reduce task's output in the global file system
+    does, so such tasks stay done (§3.3). The first attempt to complete wins;
+    later reports are rejected.
 
     Near the end of a phase, an in-progress task may get one backup attempt
     on another worker, so that one slow machine does not hold up the job
@@ -167,6 +172,11 @@ class TaskTable:
         self._skipped = 0  # records on every task's skip list
         self._backups = 0  # backup attempts started
         self._backup_wins = 0  # tasks completed by a backup attempt
+        # Replays a log written before the table's rules changed
+        # (JobSubmitted.rules 0): a lost worker's completed map tasks all
+        # return to IDLE, wherever their output is, and done needs every map
+        # task.
+        self.legacy = False
         # Each worker's record of completed attempts, per kind of task, for
         # late_backup.
         self._speeds: dict[int, dict[str, _Speed]] = {}
@@ -357,7 +367,8 @@ class TaskTable:
 
     def failures(self, id: Task) -> int:
         """Returns how many attempts of a task failed, not counting those that
-        could not fetch lost map output, or 0 for an invalid task."""
+        could not fetch lost map output but, for a map task, counting each
+        loss of its output from shared storage. It is 0 for an invalid task."""
         try:
             return self._task(id).failures
         except ValueError:
@@ -370,29 +381,41 @@ class TaskTable:
 
     def _lose(self, lost: types_pb2.PartitionLocation):
         """Makes a completed map task idle if its output for lost's partition
-        is still where lost says. One already run again elsewhere is kept."""
+        is still where lost says. One already run again elsewhere is kept. A
+        lost worker is not the map task's fault, but a loss from shared
+        storage counts as a failure of the task, since nothing else bounds how
+        often storage that keeps losing files makes it run."""
         i, p, addr = lost.map_index, lost.partition, lost.worker_address
-        if not addr or i >= len(self._maps):
+        if not (addr or lost.uri) or i >= len(self._maps):
             return
         ts = self._maps[i]
-        if p < len(ts.outputs) and ts.outputs[p].worker_address == addr:
-            ts.reset()
-            self._maps_done -= 1
+        if p >= len(ts.outputs) or ts.outputs[p].worker_address != addr:
+            return
+        if not addr:
+            if ts.outputs[p].uri != lost.uri:
+                return
+            ts.failures += 1
+        self._reset(ts)
+
+    def _reset(self, ts: _Task):
+        """Makes a completed map task idle again."""
+        ts.state, ts.worker, ts.outputs = IDLE, "", []
+        self._maps_done -= 1
 
     def reset_worker(self, worker: str) -> list[Task]:
         """Handles the loss of a worker (§3.3): its running attempts stop, its
-        completed map tasks must run again, and its record of completed
-        attempts for late_backup is forgotten, so that a dead worker does not
-        count in the slow-node percentile. Returns the tasks that became
-        idle."""
+        completed map tasks whose output was on its disk must run again, and
+        its record of completed attempts for late_backup is forgotten, so that
+        a dead worker does not count in the slow-node percentile. Returns the
+        tasks that became idle."""
         for history in self._speeds.values():
             history.pop(worker, None)
         reset = []
         for i, ts in enumerate(self._maps):
-            if ts.state == COMPLETED and ts.worker == worker:
-                ts.reset()
-                self._maps_done -= 1
-                reset.append(Task(MAP, i))
+            if ts.state == COMPLETED:
+                if ts.worker == worker and (self.legacy or ts.on_worker()):
+                    self._reset(ts)
+                    reset.append(Task(MAP, i))
             elif ts.stop_attempts_on(worker):
                 reset.append(Task(MAP, i))
         reset += [
@@ -438,8 +461,9 @@ class TaskTable:
             return False
 
     def progress(self) -> tuple[int, int]:
-        """Returns the number of completed map and reduce tasks."""
-        return self._maps_done, self._reduces_done
+        """Returns the number of completed map and reduce tasks. Once the job
+        is done every map task counts, even one whose output was then lost."""
+        return len(self._maps) if self.done() else self._maps_done, self._reduces_done
 
     def skipped(self) -> int:
         """Returns the number of records on every task's skip list."""
@@ -451,8 +475,13 @@ class TaskTable:
         return self._backups, self._backup_wins
 
     def done(self) -> bool:
-        """Reports whether every task has completed."""
-        return self._maps_done == len(self._maps) and self._reduces_done == len(self._reduces)
+        """Reports whether the job is done: every reduce task has completed.
+        Each needed every map task's output, so all of those had completed
+        too, and one whose output has been lost since need not run again:
+        nothing will read it."""
+        return self._reduces_done == len(self._reduces) and (
+            not self.legacy or self._maps_done == len(self._maps)
+        )
 
     def _task(self, id: Task) -> _Task:
         tasks = {MAP: self._maps, REDUCE: self._reduces}.get(id.kind, [])

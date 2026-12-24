@@ -168,7 +168,7 @@ class Cluster:
             self.wait(job, 30, lambda st: not st.get("map", "0/").startswith("0/"))
             self.signal_workers(signal.SIGSTOP)
             st = self.status(job)
-            if st is not None and st["state"] not in ("SUCCEEDED", "FAILED"):
+            if st is not None and st["state"] not in ("SUCCEEDED", "FAILED", "CANCELLED"):
                 return job, out
             self.signal_workers(signal.SIGCONT)
         must_run()(f"{tries} jobs finished before they could be interrupted")
@@ -180,7 +180,8 @@ class Cluster:
         while True:
             st = self.status(job)
             if st is not None and (
-                st["state"] in ("SUCCEEDED", "FAILED") or (stop is not None and stop(st))
+                st["state"] in ("SUCCEEDED", "FAILED", "CANCELLED")
+                or (stop is not None and stop(st))
             ):
                 return st
             if time.monotonic() > deadline:

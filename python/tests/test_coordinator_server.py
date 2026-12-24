@@ -114,7 +114,7 @@ class Coordinator:
 
 def outputs(i, r):
     return [
-        types_pb2.PartitionLocation(map_index=i, partition=p, uri="file:///map-output")
+        types_pb2.PartitionLocation(map_index=i, partition=p, worker_address="worker:7070")
         for p in range(r)
     ]
 

@@ -27,6 +27,11 @@ MAX_REDUCE_TASKS = 10_000
 # The largest program_source, in bytes, as go/internal/jobfile.MaxSize.
 MAX_SOURCE = 1 << 20
 
+# The values of JobSpec.shuffle: where map output waits for the reduce tasks
+# (ADR 0026). Empty means SHUFFLE_WORKER.
+SHUFFLE_WORKER = "worker"
+SHUFFLE_STORAGE = "storage"
+
 _INPUT_FORMATS = ("", "text", "kv")
 _CODECS = ("", "none", "zstd", "snappy")
 
@@ -43,6 +48,8 @@ def validate(m: types_pb2.JobSpec, programs=PROGRAMS) -> list[str]:
         errs.append(f"wire: unknown program {_q(m.program)}")
     if m.partitioner not in ("", "hash"):
         errs.append(f"wire: unknown partitioner {_q(m.partitioner)}")
+    if m.shuffle not in ("", SHUFFLE_WORKER, SHUFFLE_STORAGE):
+        errs.append(f"wire: unknown shuffle {_q(m.shuffle)}; it must be worker or storage")
     for uri in m.inputs:
         try:
             path(uri)
