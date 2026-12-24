@@ -566,9 +566,29 @@ def test_registers_again(scripted, code):
     assert got.registered == 2
 
 
+def test_registers_again_when_a_heartbeat_says_so(scripted):
+    """The worker does not wait out the time it was told to wait for a task."""
+
+    class Forgetful(Scripted):
+        def RegisterWorker(self, req, ctx):
+            resp = super().RegisterWorker(req, ctx)
+            resp.heartbeat_interval.FromMilliseconds(10)
+            return resp
+
+        def Heartbeat(self, req, ctx):
+            return coordinator_pb2.HeartbeatResponse(reregister=req.worker_id == "w-1")
+
+    wait = coordinator_pb2.RequestTaskResponse(wait={"retry_after": {"seconds": 60}})
+    began = time.monotonic()
+    assert scripted(Forgetful(wait)).registered == 2
+    assert time.monotonic() - began < 30
+
+
 def test_other_errors_end_the_worker(scripted):
     with pytest.raises(grpc.RpcError):
         scripted(Scripted(grpc.StatusCode.PERMISSION_DENIED))
+    with pytest.raises(grpc.RpcError):
+        scripted(Scripted(map_task(), reports=[grpc.StatusCode.PERMISSION_DENIED]))
     with pytest.raises(grpc.RpcError):
         scripted(Scripted(register=[grpc.StatusCode.PERMISSION_DENIED]))
 

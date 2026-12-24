@@ -230,6 +230,24 @@ def test_cli_params(tmp_path, monkeypatch):
     assert (specs[1].m, specs[1].split_size) == (4, 0)
 
 
+def test_a_machine_error_names_its_task(tmp_path):
+    """An error that is not a record's fault is raised as it was."""
+
+    @mapper
+    def full(ctx, key, value):
+        raise OSError("disk full")
+
+    spec = JobSpec(
+        program=dataclasses.replace(program, mapper=full),
+        inputs=INPUTS,
+        output=str(tmp_path / "out"),
+        r=1,
+    )
+    with pytest.raises(OSError, match="disk full") as e:
+        local.run(spec, str(tmp_path))
+    assert e.value.__notes__ == ["in map task 0"]
+
+
 def test_exact_m(tmp_path, monkeypatch):
     planned = []
     real = local.plan_m
