@@ -44,20 +44,21 @@ runs the tests and prints each package's coverage beside its floor.
 
 Measured on 2026-11-07:
 
-- Go (measured again on 2026-11-12): 92.0% of 3,315 statements in 31 checked packages. The lowest are
+- Go (measured again on 2026-12-24): 92.4% of 3,451 statements in 31 checked packages. The lowest are
   `tools/mutate` (28.7%; the rest of it runs `go test` on each mutant, in
-  `make mutate`), then `internal/wal` (86.9%), `cmd/mr` (88.2%),
-  `cmd/worker` (88.5%) and `examples/invertedindex` (89.5%). Unchecked: the generated protobuf code, the S3 test
+  `make mutate`), then `internal/wal` (86.9%), `cmd/worker` (87.7%),
+  `cmd/mr` (89.1%) and `examples/invertedindex` (89.5%). Unchecked: the generated protobuf code, the S3 test
   server, `examples/internal/run` (a test helper) and `examples/wordcount`,
   which the cluster, local and golden tests run as their reference.
-- Python (measured again on 2026-11-16): 99.7% of 2,288 statements in 5
+- Python (measured again on 2026-12-24): 99.7% of 3,311 statements in 6
   checked packages, the generated protobuf code left out. The value depends
-  on the host: four of the seven lines missed are the IPv6 listener in
-  `coordinator/statusweb.py`, which `test_serve_ipv6` reaches only on a host
-  with an IPv6 loopback address, such as the course VM (99.9% there). The
-  other three are two guards in the status page's timeline for an attempt
-  with no time window, and the coordinator dropping a job's oldest attempt
-  once it holds `MAX_ATTEMPTS`.
+  on the host: four of the nine lines missed are the IPv6 listener in
+  `net.py`, which `test_serve_ipv6` reaches only on a host with an IPv6
+  loopback address, such as the course VM. The others are two guards in the
+  status page's timeline for an attempt with no time window, the coordinator
+  dropping a job's oldest attempt once it holds `MAX_ATTEMPTS`, and two
+  errors that the worker passes on: one from locking its work directory, and
+  a call cancelled by nobody.
   `tests/test_edges.py` covers the last error paths: the MRKV writer's
   `MAX_BLOCK_SIZE` checks, a bad Snappy length prefix, a write that
   accepts no bytes, and others.

@@ -193,8 +193,8 @@ func (s *Server) Shutdown() {
 // now, and returns their IDs. Their running tasks become idle again, and so
 // do their completed map tasks whose output lived on the worker's disk;
 // those with output in shared storage (ADR 0026), and completed reduce
-// tasks, whose output is in the job's output directory, stay done (§3.3). A dead worker that calls again is told to
-// register anew.
+// tasks, whose output is in the job's output directory, stay done (§3.3).
+// A dead worker that calls again is told to register anew.
 // A zero WorkerTimeout disables expiration. Log failures do not prevent
 // workers from expiring or their tasks from being reset.
 func (s *Server) Expire(now time.Time) []string {
