@@ -278,7 +278,7 @@ stop_sampler() {
 # run EXPERIMENT SETTING PROGRAM RUN WORKERS EVENT_AT [EVENT]: runs one job
 # and appends its row to runs.csv. EVENT is a command run in the background
 # EVENT_AT seconds after the job is submitted. The job is polled with
-# mr status, which, unlike submit -wait, outlives a coordinator restart.
+# mr status, which, unlike submit -wait, lets this script give up on it.
 # The job uses the current submit_flags; its output directory is removed
 # before submission and after a completed run. Attempts to save cluster logs
 # from before the workers restarted to logs-SETTING-PROGRAM-RUN.log in the

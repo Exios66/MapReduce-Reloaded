@@ -79,14 +79,16 @@ def run(spec: JobSpec, work_dir: str) -> dict[str, int]:
         raise FileExistsError(f"{spec.output} already holds job output")
     os.makedirs(os.path.join(spec.output, TEMP_DIR), exist_ok=True)
 
-    job = _Job(spec, work_dir)
-    for i, split in enumerate(splits):
-        with _task("map", i):
-            job.run_map(i, in_format, split)
-    for r in range(spec.r):
-        with _task("reduce", r):
-            job.run_reduce(r, len(splits), out_format)
-    shutil.rmtree(os.path.join(spec.output, TEMP_DIR))
+    try:
+        job = _Job(spec, work_dir)
+        for i, split in enumerate(splits):
+            with _task("map", i):
+                job.run_map(i, in_format, split)
+        for r in range(spec.r):
+            with _task("reduce", r):
+                job.run_reduce(r, len(splits), out_format)
+    finally:
+        shutil.rmtree(os.path.join(spec.output, TEMP_DIR))
     return dict(job.counts)
 
 

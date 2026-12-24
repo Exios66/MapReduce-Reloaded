@@ -288,29 +288,38 @@ class _Job:
             log.warning("cleaning up job output: job %s: %s", self.id, e)
 
 
-# How many times remove_all starts over before it gives up.
-REMOVE_TRIES = 10
+# How long, in seconds, remove_all starts over before it gives up, and how
+# many of its retries are immediate, as go/internal/storage's deleteFor and
+# deleteSpin. A fixed count of tries was not enough: busy writers on a loaded
+# machine won more than 100 in a row (#345).
+REMOVE_FOR = 10.0
+REMOVE_SPIN = 10
 
 
 def remove_all(d: str):
     """Removes directory d and what it holds, as Go's os.RemoveAll; a
     missing d is not an error. A losing backup attempt may rename its file
     out of d, or create one in it, while it runs: rmtree then fails on the
-    entry, or on d not being empty, and remove_all starts over, up to
-    REMOVE_TRIES times. Raises rmtree's other errors."""
-    for i in range(REMOVE_TRIES):
-        last = i == REMOVE_TRIES - 1
+    entry, or on d not being empty, and remove_all starts over, for up to
+    REMOVE_FOR seconds. Nobody creates a file in d once d is gone, so it wins
+    once the writers stop. Raises rmtree's other errors."""
+    deadline = time.monotonic() + REMOVE_FOR
+    tries = 0
+    while True:
         try:
             shutil.rmtree(d)
             return
         except FileNotFoundError:
             if not os.path.lexists(d):
                 return
-            if last:
+            if time.monotonic() >= deadline:
                 raise
         except OSError as e:
-            if e.errno != errno.ENOTEMPTY or last:
+            if e.errno != errno.ENOTEMPTY or time.monotonic() >= deadline:
                 raise
+        tries += 1
+        if tries >= REMOVE_SPIN:
+            time.sleep(0.001)
 
 
 def _ns(t: float) -> int:

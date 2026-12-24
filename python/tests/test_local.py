@@ -163,8 +163,7 @@ def test_failed_side_output_leaves_nothing(tmp_path):
     )
     with pytest.raises(RuntimeError, match="boom"):
         local.run(spec, str(tmp_path))
-    assert not (out / "keys").exists()
-    assert not list((out / local.TEMP_DIR).iterdir())
+    assert not list(out.iterdir())  # no side file, part file or _temporary
 
 
 @pytest.mark.parametrize("name", ["", ".", "..", ".hidden", "_SUCCESS", "part-r-00000", "a/b"])

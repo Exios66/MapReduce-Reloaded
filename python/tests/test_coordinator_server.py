@@ -1087,9 +1087,28 @@ def test_cleanup_survives_late_attempts(new_job, monkeypatch, caplog):
     assert not os.path.exists(temp) and not races and caplog.text == ""
 
 
+def test_remove_all_outlasts_busy_writers(tmp_path, monkeypatch):
+    """remove_all goes on for as long as writers may take to stop, as Go's
+    DeleteAll does since a fixed count of tries proved too few (#345)."""
+    d = tmp_path / "d"
+    d.mkdir()
+    tries, real = [], shutil.rmtree
+
+    def busy(p):
+        tries.append(p)
+        if len(tries) < 200:
+            raise OSError(errno.ENOTEMPTY, "Directory not empty", p)
+        real(p)
+
+    monkeypatch.setattr(shutil, "rmtree", busy)
+    server.remove_all(str(d))
+    assert len(tries) == 200 and not d.exists()
+
+
 def test_remove_all_gives_up(tmp_path, monkeypatch):
-    """remove_all stops after REMOVE_TRIES tries, raising the last error;
+    """remove_all stops after REMOVE_FOR seconds, raising the last error;
     a directory gone on the last try is not one."""
+    monkeypatch.setattr(server, "REMOVE_FOR", 0.05)
     d = tmp_path / "d"
     d.mkdir()
     tries = []
@@ -1101,7 +1120,7 @@ def test_remove_all_gives_up(tmp_path, monkeypatch):
     monkeypatch.setattr(shutil, "rmtree", busy)
     with pytest.raises(OSError, match="not empty"):
         server.remove_all(str(d))
-    assert len(tries) == server.REMOVE_TRIES
+    assert len(tries) > server.REMOVE_SPIN
 
     def vanishing(p):
         raise FileNotFoundError(errno.ENOENT, "gone", os.path.join(p, "f"))

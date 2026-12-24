@@ -175,6 +175,10 @@ func TestErrors(t *testing.T) {
 			t.Errorf("%s: got %v, want an error containing %q", tc.name, err, tc.want)
 		}
 	}
+	// A failed job leaves nothing behind, as in the distributed runs.
+	if left, err := os.ReadDir(valid.Output); err != nil || len(left) > 0 {
+		t.Errorf("the failed jobs left %v, %v in their output", left, err)
+	}
 	if _, err := Run(api.JobSpec{}, t.TempDir()); err == nil {
 		t.Error("an invalid spec ran")
 	}

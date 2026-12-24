@@ -580,6 +580,71 @@ func TestSubmitAndStatus(t *testing.T) {
 	}
 }
 
+// submit -wait keeps waiting while the coordinator restarts: with its log the
+// coordinator resumes the job, so the client must not give up on it (ADR
+// 0007).
+func TestSubmitWaitSurvivesCoordinatorRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "coordinator.log")
+	cfg := coordinator.Config{RetryAfter: 10 * time.Millisecond}
+	addr := "127.0.0.1:0"
+	start := func() (srv *coordinator.Server, stop func()) {
+		t.Helper()
+		srv, log, err := coordinator.Recover(cfg, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lis, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr = lis.Addr().String()
+		gs := grpc.NewServer()
+		pb.RegisterCoordinatorServiceServer(gs, srv)
+		go func() { _ = gs.Serve(lis) }()
+		return srv, func() { gs.Stop(); _ = log.Close() }
+	}
+	srv, stop := start()
+
+	var stdout, stderr strings.Builder
+	submitted := make(chan error, 1)
+	go func() {
+		submitted <- run([]string{"submit", "-coordinator", addr, "-r", "1", "-wait", "wordcount", filepath.Join(t.TempDir(), "out"), raven}, &stdout, &stderr)
+	}()
+	for len(srv.Status().Jobs) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	stop()
+	time.Sleep(3 * pollInterval) // the client polls at least once while it is down
+	select {
+	case err := <-submitted:
+		t.Fatalf("submit -wait gave up while the coordinator restarted: %v", err)
+	default:
+	}
+	srv, stop = start()
+	defer stop()
+
+	client, closeConn, err := dial(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeConn()
+	done := make(chan error, 1)
+	go func() { done <- worker.New(client, t.TempDir(), &pb.WorkerInfo{}).Run(context.Background()) }()
+	if err := <-submitted; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(stdout.String(), "job-1\tSUCCEEDED\n") {
+		t.Errorf("submit printed %q", stdout.String())
+	}
+	if n := strings.Count(stderr.String(), "waiting for it"); n != 1 {
+		t.Errorf("submit said %d times that it waits for the coordinator, want once: %q", n, stderr.String())
+	}
+	srv.Shutdown()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestErrors(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
@@ -688,7 +753,7 @@ func TestUploadAndCat(t *testing.T) {
 		t.Errorf("temporary files left: %v", tmp)
 	}
 
-	out := filepath.Join(data, "out", "wc")
+	out := filepath.Join(data, "out", "wc[1]") // a literal name, not a pattern
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -698,7 +763,7 @@ func TestUploadAndCat(t *testing.T) {
 		}
 	}
 	stdout.Reset()
-	if err := run([]string{"cat", "/data/out/wc/"}, &stdout, new(strings.Builder)); err != nil {
+	if err := run([]string{"cat", "/data/out/wc[1]/"}, &stdout, new(strings.Builder)); err != nil {
 		t.Fatal(err)
 	}
 	if stdout.String() != "a\t1\nb\t2\n" {

@@ -19,8 +19,8 @@ import (
 
 // Run executes spec. Intermediate files go in workDir, which the caller
 // removes. Output file r is written to <Output>/part-r-<r>, r in at least five digits. Run returns the
-// job's counters.
-func Run(spec api.JobSpec, workDir string) (map[string]int64, error) {
+// job's counters. A job that fails leaves no temporary files in its output.
+func Run(spec api.JobSpec, workDir string) (counts map[string]int64, err error) {
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
@@ -42,8 +42,9 @@ func Run(spec api.JobSpec, workDir string) (map[string]int64, error) {
 	if err := task.Setup(ctx, spec.Output); err != nil {
 		return nil, err
 	}
+	defer func() { err = errors.Join(err, task.Cleanup(ctx, spec.Output)) }()
 
-	counts := map[string]int64{}
+	counts = map[string]int64{}
 	add := func(c map[string]int64) {
 		for name, n := range c {
 			counts[name] += n
@@ -64,7 +65,7 @@ func Run(spec api.JobSpec, workDir string) (map[string]int64, error) {
 		}
 		add(c)
 	}
-	return counts, task.Cleanup(ctx, spec.Output)
+	return counts, nil
 }
 
 // reduce runs reduce task r over the outputs of all m map tasks in dir.

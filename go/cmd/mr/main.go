@@ -43,13 +43,16 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	_ "github.com/exios66/mapreduce-reloaded/go/examples/all"
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	"github.com/exios66/mapreduce-reloaded/go/internal/jobfile"
 	"github.com/exios66/mapreduce-reloaded/go/internal/local"
+	"github.com/exios66/mapreduce-reloaded/go/internal/storage"
 	"github.com/exios66/mapreduce-reloaded/go/internal/wire"
 	"github.com/exios66/mapreduce-reloaded/go/pkg/api"
 )
@@ -276,7 +279,7 @@ func runLocal(args []string, stderr io.Writer) (err error) {
 // if the job failed. Flag diagnostics go to stderr.
 // Argument, job file read or size-limit, input inspection, URI conversion,
 // connection, RPC, and output write errors are returned to the caller.
-// Waiting has no timeout.
+// Waiting has no timeout, and goes on while the coordinator restarts.
 func submit(args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("submit", stderr)
 	addr := fs.String("coordinator", "127.0.0.1:18770", "coordinator address")
@@ -323,7 +326,7 @@ func submit(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if j.m > 0 {
-		st, err := client.GetJobStatus(ctx, &pb.GetJobStatusRequest{JobId: resp.GetJobId()})
+		st, err := pollStatus(ctx, client, resp.GetJobId(), stderr)
 		if err != nil {
 			return err
 		}
@@ -336,7 +339,7 @@ func submit(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	for {
-		st, err := client.GetJobStatus(ctx, &pb.GetJobStatusRequest{JobId: resp.GetJobId()})
+		st, err := pollStatus(ctx, client, resp.GetJobId(), stderr)
 		if err != nil {
 			return err
 		}
@@ -347,6 +350,23 @@ func submit(args []string, stdout, stderr io.Writer) error {
 			return errors.Join(printStatus(stdout, st), fmt.Errorf("job %s failed: %s", st.GetJobId(), st.GetError()))
 		}
 		time.Sleep(pollInterval)
+	}
+}
+
+// pollStatus returns the status of job, waiting for the coordinator while it
+// cannot be reached: one with a log resumes its jobs when it restarts (ADR
+// 0007), and one without answers that it does not know the job. It says on
+// stderr, once, that it is waiting.
+func pollStatus(ctx context.Context, client pb.CoordinatorServiceClient, job string, stderr io.Writer) (*pb.GetJobStatusResponse, error) {
+	for waiting := false; ; time.Sleep(pollInterval) {
+		st, err := client.GetJobStatus(ctx, &pb.GetJobStatusRequest{JobId: job})
+		if status.Code(err) != codes.Unavailable {
+			return st, err
+		}
+		if !waiting {
+			waiting = true
+			_, _ = fmt.Fprintf(stderr, "mr: the coordinator is unavailable; %s goes on when it is back, waiting for it: %s\n", job, status.Convert(err).Message())
+		}
 	}
 }
 
@@ -522,7 +542,8 @@ func cat(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	parts, err := filepath.Glob(filepath.Join(dir, "part-r-*"))
+	// dir is a literal name; only the part files are a pattern.
+	parts, err := filepath.Glob(filepath.Join(storage.Escape(dir), "part-r-*"))
 	if err != nil {
 		return err
 	}
