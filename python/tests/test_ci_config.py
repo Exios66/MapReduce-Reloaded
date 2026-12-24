@@ -144,14 +144,16 @@ def test_circleci_is_the_only_ci():
     assert not (ROOT / ".github/workflows").exists()
 
 
-def test_ci_runs_the_python_coordinator_with_go_workers():
-    """The Python jobs have no Go, so they skip test_coordinator_e2e.py; the
-    go job runs it with make py-e2e, which fails instead of skipping."""
+def test_ci_runs_go_and_python_together():
+    """The Python jobs have no Go, so they skip the tests that need both; the
+    go job runs them with make py-e2e, which fails instead of skipping."""
     go_job = CONT.split("\n  go:\n", 1)[1].split("\n  python:\n", 1)[0]
     assert "command: scripts/ci-go-job.sh full" in go_job
     assert "py-e2e" in go_job_targets("full", 3, 2)
     target = MAKEFILE.split("\npy-e2e:\n", 1)[1].split("\n\n", 1)[0]
-    assert "MR_REQUIRE_GO=1" in target and "tests/test_coordinator_e2e.py" in target
+    assert "MR_REQUIRE_GO=1" in target
+    for test in ("tests/test_coordinator_e2e.py", "tests/test_interop_e2e.py"):
+        assert test in target
 
 
 def test_every_go_and_python_test_step_publishes_junit_results():
