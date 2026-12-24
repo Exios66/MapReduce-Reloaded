@@ -17,7 +17,7 @@ from test_coordinator_server import (
 )
 from test_coordinator_state import shared_outputs
 
-from mapreduce_reloaded.coordinator import wire
+from mapreduce_reloaded import wire
 from mapreduce_reloaded.coordinator.recover import recover
 from mapreduce_reloaded.coordinator.server import TEMP_DIR, Config, Server, missing
 from mapreduce_reloaded.gen.mapreduce.v1 import coordinator_pb2, log_pb2, types_pb2

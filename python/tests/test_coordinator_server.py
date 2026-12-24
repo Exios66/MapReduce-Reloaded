@@ -21,7 +21,6 @@ from mapreduce_reloaded.coordinator.server import (
     serve,
 )
 from mapreduce_reloaded.coordinator.tasktable import LateParams
-from mapreduce_reloaded.coordinator.wire import MAX_REDUCE_TASKS, input_split, path, uri, validate
 from mapreduce_reloaded.formats import Split
 from mapreduce_reloaded.gen.mapreduce.v1 import (
     coordinator_pb2,
@@ -30,6 +29,7 @@ from mapreduce_reloaded.gen.mapreduce.v1 import (
     types_pb2,
 )
 from mapreduce_reloaded.split import MAX_SPLITS
+from mapreduce_reloaded.wire import MAX_REDUCE_TASKS, input_split, path, uri, validate
 
 MAP, REDUCE = types_pb2.TASK_KIND_MAP, types_pb2.TASK_KIND_REDUCE
 MAPPING = coordinator_pb2.JOB_STATE_MAPPING
@@ -973,9 +973,7 @@ def test_validate():
     assert validate(ok, frozenset(["wc"])) == ['wire: unknown program "grep"']
     assert errs(partitioner="range") == ['wire: unknown partitioner "range"']
     assert errs(partitioner="hash") == []
-    assert errs(inputs=["s3://b/x"]) == [
-        'wire: "s3://b/x": the Python coordinator stores only local files'
-    ]
+    assert errs(inputs=["s3://b/x"]) == ['wire: "s3://b/x": Python stores only local files']
     assert errs(output="file://h/o") == ['wire: "file://h/o" names a remote host']
     assert errs(inputs=[]) == ["no Inputs"]
     assert errs(output="") == ["no Output"]

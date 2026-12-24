@@ -16,6 +16,7 @@ import urllib.request
 import grpc
 import pytest
 
+from mapreduce_reloaded import logs
 from mapreduce_reloaded.coordinator import __main__ as cmd
 from mapreduce_reloaded.gen.mapreduce.v1 import coordinator_pb2, coordinator_pb2_grpc, types_pb2
 
@@ -128,7 +129,7 @@ def test_logs(fmt):
     + [('a"', '"a\\""'), ("a\n", '"a\\n"')],
 )
 def test_logfmt(v, want):
-    assert cmd._logfmt(v) == want
+    assert logs._logfmt(v) == want
 
 
 @pytest.fixture
@@ -328,3 +329,18 @@ def test_module_runs_main(monkeypatch, capsys):
     with pytest.raises(SystemExit) as e:
         runpy.run_module("mapreduce_reloaded.coordinator", run_name="__main__")
     assert e.value.code == 0 and "-data-dir" in capsys.readouterr().out
+
+
+def test_log_attributes_and_level(tmp_path):
+    """Attributes follow the message, as slog's; a level hides those below it."""
+    out = io.StringIO()
+    logs.setup_logs("text", out, "warn")
+    try:
+        log = logging.getLogger("mapreduce_reloaded.worker")
+        log.info("hidden")
+        log = logging.LoggerAdapter(log, logs.attrs(job="job-1", task="map 3"))
+        log.warning("task failed")
+    finally:
+        logging.getLogger("mapreduce_reloaded").handlers[:] = []
+    (line,) = out.getvalue().splitlines()
+    assert line.endswith('msg="task failed" job=job-1 task="map 3"')

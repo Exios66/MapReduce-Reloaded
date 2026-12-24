@@ -22,7 +22,6 @@ import grpc
 
 from mapreduce_reloaded.coordinator.registry import Registry, Worker
 from mapreduce_reloaded.coordinator.tasktable import COMPLETED, MAP, LateParams, Task, TaskTable
-from mapreduce_reloaded.coordinator.wire import PROGRAMS, input_split, path, validate
 from mapreduce_reloaded.formats import input_format
 from mapreduce_reloaded.gen.mapreduce.v1 import (
     coordinator_pb2,
@@ -31,6 +30,7 @@ from mapreduce_reloaded.gen.mapreduce.v1 import (
     types_pb2,
 )
 from mapreduce_reloaded.split import default_r, plan, plan_m
+from mapreduce_reloaded.wire import PROGRAMS, input_split, path, validate
 
 log = logging.getLogger(__name__)
 

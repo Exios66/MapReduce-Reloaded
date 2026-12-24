@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from test_coordinator_server import Aborted, Coordinator, write
 
+from mapreduce_reloaded import net
 from mapreduce_reloaded.coordinator import Task, Worker, statusweb
 from mapreduce_reloaded.coordinator.server import (
     AttemptRange,
@@ -379,7 +380,7 @@ def test_serve_without_ipv6(monkeypatch):
         """Raises the error a host without IPv6 gives."""
         raise OSError("Address family not supported by protocol")
 
-    monkeypatch.setattr(statusweb, "_Server6", no_ipv6)
+    monkeypatch.setattr(net, "_Server6", no_ipv6)
     srv = statusweb.serve(("", 0), lambda: STATUS)
     try:
         assert _fetch(f"http://127.0.0.1:{srv.server_address[1]}/") == 200
