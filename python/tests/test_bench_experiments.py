@@ -1224,11 +1224,13 @@ def test_cache_drop_failure_stops_run_without_losing_earlier_rows(
     assert cache_file.read_text() == '{"phase":"end","run":1}\n'
 
 
-def test_failed_job_still_records_its_end_cache_row(experiment, tmp_path, monkeypatch):
+@pytest.mark.parametrize("state", ["FAILED", "CANCELLED"])
+def test_failed_job_still_records_its_end_cache_row(experiment, tmp_path, monkeypatch, state):
     invoke, _ = experiment
     monkeypatch.delenv("DROP_CACHES", raising=False)
     invoke(
-        """
+        f"STATE={state}\n"
+        + """
         input() { echo /out/input.txt; }
         in_volume() { :; }
         fresh() { :; }
@@ -1236,7 +1238,7 @@ def test_failed_job_still_records_its_end_cache_row(experiment, tmp_path, monkey
         sleep() { :; }
         save_logs() { :; }
         compose_stub() { echo job-1; }
-        status_stub() { printf 'job-1\\tFAILED\\nseconds\\t2\\n'; }
+        status_stub() { printf 'job-1\\t%s\\nseconds\\t2\\n' $STATE; }
         compose=(compose_stub)
         mr=status_stub
         run E1 base grep 1 4 ""
@@ -1250,7 +1252,7 @@ def test_failed_job_still_records_its_end_cache_row(experiment, tmp_path, monkey
     ]
     with (result_dir / "runs.csv").open(newline="") as result_file:
         (run,) = csv.reader(result_file)
-    assert run[9] == "FAILED"
+    assert run[9] == state
     assert run[-2:] == ["0", "job-1"]
 
 

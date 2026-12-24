@@ -37,6 +37,7 @@ import (
 	"github.com/exios66/mapreduce-reloaded/go/internal/storage"
 	"github.com/exios66/mapreduce-reloaded/go/internal/task"
 	"github.com/exios66/mapreduce-reloaded/go/internal/wire"
+	"github.com/exios66/mapreduce-reloaded/go/pkg/api"
 )
 
 // defaultWait is how long to wait when the coordinator sends no assignment
@@ -68,6 +69,15 @@ type Worker struct {
 // shuffle.Server.
 func New(coordinator pb.CoordinatorServiceClient, workDir string, info *pb.WorkerInfo) *Worker {
 	return &Worker{coordinator: coordinator, workDir: workDir, info: info, logger: slog.Default(), freeBytes: freeBytes}
+}
+
+// Capabilities says what this program's workers can run, for WorkerInfo: the
+// programs compiled into it, Go job files, and every codec and storage
+// backend it has (ADR 0027).
+func Capabilities() *pb.WorkerCapabilities {
+	return &pb.WorkerCapabilities{
+		Programs: api.Programs(), JobFileLanguages: []string{"go"}, Codecs: kv.Codecs(), StorageSchemes: storage.Schemes(),
+	}
 }
 
 // fatalError is the error of an attempt that no attempt of the job can

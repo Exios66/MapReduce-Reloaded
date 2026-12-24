@@ -10,7 +10,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -41,6 +43,13 @@ var backends = map[string]Backend{"": Local{}, "s3": &S3{}}
 // Register makes b the backend for names with the given scheme, replacing
 // any backend there. It is not safe to call while files are in use.
 func Register(scheme string, b Backend) { backends[scheme] = b }
+
+// Schemes returns the URI schemes that have a backend, sorted, without the
+// local file system's.
+func Schemes() []string {
+	schemes := slices.Sorted(maps.Keys(backends))
+	return slices.DeleteFunc(schemes, func(s string) bool { return s == "" })
+}
 
 // For returns the backend that stores name.
 func For(name string) (Backend, error) {

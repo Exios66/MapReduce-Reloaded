@@ -319,7 +319,7 @@ run() {
     fi
     state=
     local deadline=$((SECONDS + 900))
-    while [ "$state" != SUCCEEDED ] && [ "$state" != FAILED ]; do
+    while [ "$state" != SUCCEEDED ] && [ "$state" != FAILED ] && [ "$state" != CANCELLED ]; do
         if [ "$SECONDS" -ge "$deadline" ]; then
             state=TIMEOUT
             echo "x TIMEOUT" > "$tmp/status"

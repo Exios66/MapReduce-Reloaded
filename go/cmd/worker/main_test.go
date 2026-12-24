@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -220,6 +221,13 @@ func TestRunAdvertiseMetricsAndRestart(t *testing.T) {
 	eventually(t, "a registration with the restarted coordinator", func() bool { return len(again.registered()) == 1 })
 	if err := stop(); err != nil {
 		t.Fatalf("run after cancel: %v", err)
+	}
+	// It says what it can run, so that a coordinator with workers of several
+	// kinds gives it only that (ADR 0027).
+	caps := coord.registered()[0].GetCapabilities()
+	if !slices.Contains(caps.GetPrograms(), "wordcount") || !slices.Equal(caps.GetJobFileLanguages(), []string{"go"}) ||
+		!slices.Equal(caps.GetCodecs(), []string{"none", "zstd", "snappy"}) || !slices.Equal(caps.GetStorageSchemes(), []string{"s3"}) {
+		t.Errorf("registered with capabilities %v", caps)
 	}
 }
 

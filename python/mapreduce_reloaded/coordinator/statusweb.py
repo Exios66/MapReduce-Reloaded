@@ -195,7 +195,7 @@ h2 {
 .state-reducing { color: var(--purple); }
 .state-succeeded { color: var(--green); }
 .state-failed { color: var(--red); }
-.state-pending, .state-unspecified { color: var(--muted); }
+.state-cancelled, .state-pending, .state-unspecified { color: var(--muted); }
 .phases {
   display: grid; grid-template-columns: 3.2em 1fr auto; gap: 4px 10px;
   align-items: center; margin-top: 8px;
@@ -243,6 +243,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .badge::before { content: "\\25CF\\00a0"; }
 .state-succeeded::before { content: "\\2713\\00a0"; }
 .state-failed::before { content: "\\2715\\00a0"; }
+.state-cancelled::before { content: "\\2298\\00a0"; }
 .state-pending::before, .state-unspecified::before { content: "\\25CB\\00a0"; }
 .age { color: var(--muted); }
 .table-wrap {

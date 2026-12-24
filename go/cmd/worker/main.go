@@ -129,7 +129,7 @@ func limitHeap(limit int64) {
 // returned.
 func run(ctx context.Context, c config, listening func(info *pb.WorkerInfo, metrics net.Addr)) (err error) {
 	host, _ := os.Hostname() // only a hint for locality scheduling (§3.4)
-	info := &pb.WorkerInfo{Host: host, Slots: 1}
+	info := &pb.WorkerInfo{Host: host, Slots: 1, Capabilities: worker.Capabilities()}
 	if c.workDir == "" {
 		var release func() error
 		if c.workDir, release, err = tempWorkDir(""); err != nil {
