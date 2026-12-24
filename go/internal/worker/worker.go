@@ -5,14 +5,18 @@
 // Map output stays in the worker's own work directory. A worker that
 // advertises a shuffle address serves it from there, and reducers fetch it
 // over the network (§3.1 step 5). A worker without one writes to a directory
-// shared by all workers, and reducers read it from there by URI.
+// shared by all workers, and reducers read it from there by URI. The map
+// output of a job that asks for the storage shuffle goes to the storage that
+// holds the job's output instead, where it outlives the worker (ADR 0026).
 package worker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math"
 	"os"
@@ -30,6 +34,7 @@ import (
 	"github.com/exios66/mapreduce-reloaded/go/internal/extsort"
 	"github.com/exios66/mapreduce-reloaded/go/internal/formats/kv"
 	"github.com/exios66/mapreduce-reloaded/go/internal/shuffle"
+	"github.com/exios66/mapreduce-reloaded/go/internal/storage"
 	"github.com/exios66/mapreduce-reloaded/go/internal/task"
 	"github.com/exios66/mapreduce-reloaded/go/internal/wire"
 )
@@ -364,7 +369,19 @@ func (w *Worker) runMap(ctx context.Context, m *pb.MapTask, log *slog.Logger, pr
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, nil, err
 	}
-	sizes, counts, err := task.Map(task.WithProgress(ctx, progress), spec, id, split, dir, m.GetSkipRecords(), log)
+	ctx = task.WithProgress(ctx, progress)
+	addr, name := w.info.GetShuffleAddress(), func(r int) string { return task.MapOutput(dir, int(id.Index), r) }
+	run := func() ([]int64, map[string]int64, error) {
+		return task.Map(ctx, spec, id, split, dir, m.GetSkipRecords(), log)
+	}
+	if m.GetJob().GetShuffle() == wire.ShuffleStorage {
+		job := m.GetAttempt().GetTask().GetJobId()
+		addr, name = "", func(r int) string { return task.StoredMapOutput(spec.Output, job, id, r) }
+		run = func() ([]int64, map[string]int64, error) {
+			return task.MapToStorage(ctx, spec, job, id, split, dir, m.GetSkipRecords(), log)
+		}
+	}
+	sizes, counts, err := run()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -372,10 +389,10 @@ func (w *Worker) runMap(ctx context.Context, m *pb.MapTask, log *slog.Logger, pr
 	for r, size := range sizes {
 		loc := &pb.PartitionLocation{
 			MapIndex: id.Index, Partition: uint32(r), SizeBytes: uint64(size),
-			WorkerAddress: w.info.GetShuffleAddress(),
+			WorkerAddress: addr,
 		}
-		if loc.WorkerAddress == "" {
-			if loc.Uri, err = wire.URI(task.MapOutput(dir, int(id.Index), r)); err != nil {
+		if addr == "" {
+			if loc.Uri, err = wire.URI(name(r)); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -455,7 +472,8 @@ func (r *metered) Read(p []byte) (int, error) {
 }
 
 // open opens one map output: from the worker that holds it, or from shared
-// storage when its location has no worker address.
+// storage when its location has no worker address. One that is gone from
+// there is lost, as it is when a worker no longer has it.
 func (w *Worker) open(ctx context.Context, job string, src *pb.PartitionLocation) (io.ReadCloser, error) {
 	if addr := src.GetWorkerAddress(); addr != "" {
 		client, err := w.shuffle.Get(addr)
@@ -471,7 +489,11 @@ func (w *Worker) open(ctx context.Context, job string, src *pb.PartitionLocation
 	if err != nil {
 		return nil, err
 	}
-	return os.Open(path)
+	r, err := storage.Open(ctx, path, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, &lostOutput{src, err}
+	}
+	return r, err
 }
 
 // report builds the report of an attempt that returned outputs and counts,
@@ -520,15 +542,10 @@ func (f fetch) Read(p []byte) (int, error) {
 }
 
 // checked returns the records of map output src, read by r. An error that
-// shows a fetched output is damaged, such as a checksum that does not match,
+// shows the output is damaged, such as a checksum that does not match,
 // says the output was lost, as when its file is gone: the map task must run
 // again, since every attempt to reduce it would fail the same way.
-func checked(r *kv.Reader, src *pb.PartitionLocation) extsort.Records {
-	if src.GetWorkerAddress() == "" {
-		return r // in shared storage: a map task run again would not replace it
-	}
-	return damage{r, src}
-}
+func checked(r *kv.Reader, src *pb.PartitionLocation) extsort.Records { return damage{r, src} }
 
 type damage struct {
 	*kv.Reader
@@ -555,15 +572,15 @@ func (d damage) Err() error {
 	return err
 }
 
-// lostOutput is the error of a fetch from a worker that is gone or no
-// longer has the output (§3.3).
+// lostOutput is the error of reading a map output whose worker is gone, or
+// that is missing or damaged where it was written (§3.3).
 type lostOutput struct {
 	src *pb.PartitionLocation
 	err error
 }
 
 func (e *lostOutput) Error() string {
-	return fmt.Sprintf("map %d output at %s: %v", e.src.GetMapIndex(), e.src.GetWorkerAddress(), e.err)
+	return fmt.Sprintf("map %d output at %s: %v", e.src.GetMapIndex(), cmp.Or(e.src.GetWorkerAddress(), e.src.GetUri()), e.err)
 }
 
 func (e *lostOutput) Unwrap() error { return e.err }
