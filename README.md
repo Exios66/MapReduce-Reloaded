@@ -193,8 +193,10 @@ is logged before the reply, so a restarted coordinator resumes the job.
 
 ```text
 mr run -local [job flags] <program | job.go> <output-dir> <inputs>
-mr submit [-coordinator addr] [-max-skipped N] [-wait] [job flags] <program | job.go> <output-dir> <inputs>
+mr submit [-coordinator addr] [-max-skipped N] [-shuffle worker|storage] [-wait] [job flags] <program | job.go> <output-dir> <inputs>
 mr status [-coordinator addr] <job-id>
+mr cancel [-coordinator addr] <job-id>
+mr list [-coordinator addr]
 mr upload <local files, dirs or globs...> </data/dir>
 mr cat </data/output-dir>
 ```
@@ -204,8 +206,12 @@ mr cat </data/output-dir>
 | `-m M` | The number of map tasks to ask for. The input is cut into M splits by size, but each non-empty file gets at least one (more files than M means one task per file), and a file too small to split that finely gets fewer; `mr submit` prints the resulting count. Default: one per 64 MiB |
 | `-r R` | Number of reduce tasks and output files. Default: 2 per worker |
 | `-wait` | Wait for the job and print its status and counters |
+| `-shuffle storage` | Keep map output with the job's output instead of on the worker that made it, so a lost worker costs no finished map task ([ADR 0026](docs/design/0026-durable-shuffle.md)). Default: `worker` |
 | `-combiner=false` | Do not run the job's `Combine` |
 | `-param name=value` | A parameter for the job's code; repeatable |
+
+`mr list` prints one line per job the coordinator still knows, and
+`mr cancel` stops a running one, so that the next can start.
 
 Inputs are files or quoted globs, or `s3://` URIs on a cluster with an
 object store. `-input-format text|kv`, `-output-format text|kv` and
