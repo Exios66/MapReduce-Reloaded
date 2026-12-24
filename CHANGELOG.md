@@ -41,7 +41,7 @@ cut a release.
 - Python worker: `python -m mapreduce_reloaded.worker` runs map and reduce
   tasks for either coordinator, with the flags, metrics and file layout of the
   Go worker. It runs the example programs over local files, one task at a time;
-  Go job files and `s3://` files still need Go workers (ADR 0027,
+  `s3://` files still need Go workers (ADR 0027,
   `docs/explainers/26-python-worker.md`) (#379).
 - Coordinators: a worker says which programs, job files, codecs and storage it
   can use, and gets only tasks it can run. A job that no worker can run waits,

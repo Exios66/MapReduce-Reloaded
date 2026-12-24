@@ -55,9 +55,10 @@ Counters, side files and log lines travel in the same messages.
   for Python also the packages installed beside `mapreduce_reloaded`.
 - It costs time. In one container with 4 vCPUs, word count over 64 MiB (13.7
   million words, 8 map and 4 reduce tasks, four one-CPU Go workers) took a
-  median of 3.8 s (3.5 to 4.2) compiled, 7.7 s (7.4 to 8.8) as a Python job file and 9.2 s (7.4 to 9.7) as an
-  interpreted Go one, over five interleaved runs. This was not measured on the
-  course VM, so do not compare it with the published experiments.
+  median of 3.8 s (3.5 to 4.2) compiled, 7.7 s (7.4 to 8.8) as a Python job
+  file and 9.2 s (7.4 to 9.7) as an interpreted Go one, over five interleaved
+  runs. This was not measured on the course VM, so do not compare it with the
+  published experiments.
 - A host has the worker's rights and is no sandbox
   ([ADR 0018](0018-trust-model.md)).
 
