@@ -21,6 +21,7 @@ def recover(cfg: Config, path: str) -> tuple[Server, Log]:
     errors, a protobuf DecodeError or replay's ValueError for a bad record,
     and RpcError with Unavailable if recording the restart fails."""
     s = Server(replace(cfg, id_prefix=""))
+    s._replaying = True
     restarts = 0
 
     def replay(b: bytes):
@@ -32,14 +33,14 @@ def recover(cfg: Config, path: str) -> tuple[Server, Log]:
 
     log = Log.open(path, replay)
     try:
-        # Clean up the ended jobs only now, when the log says which job runs:
+        # Clean up the ended jobs only now, when the log says which jobs run:
         # a later job may write to the same output, and needs its TempDir.
         for j in s._replay_ended:
-            if s._active is None or s._active.spec.output != j.spec.output:
+            if s._writer(j.output) is None:
                 j.cleanup()
-        s._replay_ended = []
+        s._replay_ended, s._replaying = [], False
         s._cfg.log = log
-        s._compact()  # replay may have forgotten jobs while the log was not set
+        s._forget()  # jobs beyond a lower keep_jobs than the last coordinator's
         rec = log_pb2.LogRecord(restarted=log_pb2.Restarted())
         s._record(rec, s.now())
         s._replay(rec)

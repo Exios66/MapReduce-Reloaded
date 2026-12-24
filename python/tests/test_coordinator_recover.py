@@ -7,7 +7,7 @@ import time
 import pytest
 from test_coordinator_server import (
     CTX,
-    MAPPING,
+    PENDING,
     REDUCING,
     SUCCEEDED,
     Coordinator,
@@ -137,7 +137,7 @@ def test_times_survive_the_log(restart, tmp_path):
         (log_pb2.LogRecord(), "unknown record"),
         (
             log_pb2.LogRecord(task_assigned=log_pb2.TaskAssigned()),
-            "assigned outside the running job",
+            "assigned outside a running job",
         ),
         (
             log_pb2.LogRecord(task_reported=coordinator_pb2.ReportTaskRequest()),
@@ -373,7 +373,7 @@ def test_replay_keeps_reused_output(restart, tmp_path):
 
     c = restart()
     assert (out / TEMP_DIR).is_dir()
-    assert c.status(second).state == MAPPING
+    assert c.status(second).state == PENDING
 
 
 @pytest.mark.parametrize("keep", [0, 1, 2])

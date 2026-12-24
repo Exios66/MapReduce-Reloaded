@@ -29,7 +29,7 @@ from mapreduce_reloaded.gen.mapreduce.v1 import (
     shuffle_pb2,
     types_pb2,
 )
-from mapreduce_reloaded.logs import attrs
+from mapreduce_reloaded.logs import Tail, attrs
 from mapreduce_reloaded.scope import Cancelled, Scope
 from mapreduce_reloaded.worker.disk import PRUNE_SLACK, free_bytes, prune
 from mapreduce_reloaded.worker.metrics import Stats
@@ -44,6 +44,10 @@ DEFAULT_WAIT = 1.0
 # The most characters of an error that a report carries: user code may raise
 # one that quotes a whole record.
 MAX_MESSAGE = 10_000
+
+# How much of what an attempt's user code logs, in bytes, its report carries
+# to the coordinator: the end of it, for mr logs.
+MAX_LOG = 4 << 10
 
 # What a fetch that fails for good says of the worker that holds the output:
 # it is gone, or no longer has it (§3.3).
@@ -441,13 +445,15 @@ class _Session:
         name = f"{kind}-{t.index}.{m.attempt.attempt}"
         log = logging.LoggerAdapter(_log, attrs(worker=self._id, job=t.job_id, task=name))
         log.info("task started")
+        tail = Tail(MAX_LOG)
+        user = logging.LoggerAdapter(tail.logger(_log), log.extra)
         report = coordinator_pb2.ReportTaskRequest(worker_id=self._id, attempt=m.attempt)
         began, scope = time.monotonic(), Scope(self._scope)
         self._current.start(m.attempt, scope)
         err: BaseException | None = None
         try:
             with self._worker.stats.running(kind):
-                report.success.CopyFrom(run(m, scope, log, self._current.advance))
+                report.success.CopyFrom(run(m, scope, user, self._current.advance))
         except BaseException as e:  # user code may raise anything, even SystemExit
             err = e
         stopped = self._current.end()
@@ -462,6 +468,7 @@ class _Session:
         if err is not None:
             log.warning("task failed: %s", _describe(err))
             report.failure.CopyFrom(failure(err))
+        report.log = tail.text()
         return report
 
     def heartbeat(self, interval: float) -> None:

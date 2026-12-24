@@ -147,6 +147,12 @@ type LateParams struct {
 	MinRuntime time.Duration
 }
 
+// maxBackups returns how many backup attempts nWorkers workers may be
+// running at once.
+func (p LateParams) maxBackups(nWorkers int) int {
+	return max(1, int(p.SpeculativeCap*float64(nWorkers)))
+}
+
 // LateBackup returns the in-progress task of the current phase that should
 // get a backup attempt on worker at now, following LATE (Zaharia et al.
 // 2008), or false if there is none. nWorkers is the number of registered
@@ -171,7 +177,7 @@ type LateParams struct {
 // A percentile is the linear interpolation between the closest ranks of the
 // sorted values: at rank p/100*(n-1). Backup does not use any of this.
 func (t *TaskTable) LateBackup(worker string, now time.Time, p LateParams, nWorkers int) (Task, bool) {
-	if t.runningBackups() >= max(1, int(p.SpeculativeCap*float64(nWorkers))) {
+	if t.runningBackups() >= p.maxBackups(nWorkers) {
 		return Task{}, false
 	}
 	kind, tasks := t.phase()
@@ -238,6 +244,17 @@ func (t *TaskTable) runningBackups() int {
 					n++
 				}
 			}
+		}
+	}
+	return n
+}
+
+// attemptsRunning returns the number of running attempts.
+func (t *TaskTable) attemptsRunning() int {
+	n := 0
+	for _, ts := range [][]task{t.maps, t.reduces} {
+		for i := range ts {
+			n += len(ts[i].running)
 		}
 	}
 	return n

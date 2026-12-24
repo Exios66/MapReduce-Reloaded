@@ -35,6 +35,7 @@ import (
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	"github.com/exios66/mapreduce-reloaded/go/internal/extsort"
 	"github.com/exios66/mapreduce-reloaded/go/internal/formats/kv"
+	"github.com/exios66/mapreduce-reloaded/go/internal/logs"
 	"github.com/exios66/mapreduce-reloaded/go/internal/shuffle"
 	"github.com/exios66/mapreduce-reloaded/go/internal/storage"
 	"github.com/exios66/mapreduce-reloaded/go/internal/task"
@@ -168,13 +169,14 @@ func (w *Worker) serve(ctx context.Context, cur *current) error {
 			return err
 		}
 		var report *pb.ReportTaskRequest
+		user := &logs.Tail{Max: maxLog}
 		switch a := resp.GetAssignment().(type) {
 		case *pb.RequestTaskResponse_MapTask:
 			log, done := w.attemptLogger(a.MapTask.GetAttempt()), w.stats.start(mapKind)
 			log.Info("task started", "input", a.MapTask.GetSplit().GetUri(), "offset", a.MapTask.GetSplit().GetOffset(), "length", a.MapTask.GetSplit().GetLength(), "skip_records", len(a.MapTask.GetSkipRecords()))
 			began := time.Now()
 			actx, stop := cur.start(ctx, a.MapTask.GetAttempt())
-			outputs, counts, err := w.runMap(actx, a.MapTask, log, cur.advance)
+			outputs, counts, err := w.runMap(actx, a.MapTask, user.Logger(log), cur.advance)
 			stop()
 			done(err)
 			logEnd(log, began, err)
@@ -184,7 +186,7 @@ func (w *Worker) serve(ctx context.Context, cur *current) error {
 			log.Info("task started", "sources", len(a.ReduceTask.GetSources()), "skip_records", len(a.ReduceTask.GetSkipRecords()))
 			began := time.Now()
 			actx, stop := cur.start(ctx, a.ReduceTask.GetAttempt())
-			counts, err := w.runReduce(actx, a.ReduceTask, log, cur.advance)
+			counts, err := w.runReduce(actx, a.ReduceTask, user.Logger(log), cur.advance)
 			stop()
 			done(err)
 			logEnd(log, began, err)
@@ -209,6 +211,7 @@ func (w *Worker) serve(ctx context.Context, cur *current) error {
 		if report == nil {
 			continue
 		}
+		report.Log = user.String()
 		_, err = w.coordinator.ReportTask(ctx, report)
 		if status.Code(err) == codes.NotFound {
 			// The coordinator no longer knows the job, as after a restart
@@ -356,6 +359,10 @@ func (w *Worker) heartbeat(ctx context.Context, end context.CancelCauseFunc, id 
 		}
 	}
 }
+
+// maxLog is how much of what an attempt's user code logs, in bytes, its
+// report carries to the coordinator: the end of it, for mr logs.
+const maxLog = 4 << 10
 
 // attemptLogger returns the worker's logger tagged with attempt's job and
 // task, for the attempt's user code and the worker's own messages about it.

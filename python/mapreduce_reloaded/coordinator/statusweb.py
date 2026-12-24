@@ -580,7 +580,10 @@ def status_json(st: Status) -> bytes:
             "zone": w.worker.info.zone,
             "slots": w.worker.info.slots,
             "last_seen": w.worker.last_seen or None,
-            "running": [{"task": str(t), "progress": w.progress.get(t, 0.0)} for t in w.running],
+            "running": [
+                {"job": t.job, "task": str(t.task), "progress": w.progress.get(t, 0.0)}
+                for t in w.running
+            ],
         }
         for w in st.workers
     ]

@@ -67,6 +67,7 @@ type jsonWorker struct {
 }
 
 type jsonRunning struct {
+	Job      string  `json:"job"`
 	Task     string  `json:"task"`
 	Progress float32 `json:"progress"`
 }
@@ -74,7 +75,7 @@ type jsonRunning struct {
 type jsonLost struct {
 	ID    string   `json:"id"`
 	At    float64  `json:"at"`
-	Tasks []string `json:"tasks"`
+	Tasks []string `json:"tasks"` // each after its job
 }
 
 // outcome is an attempt's outcome, or nil while it runs.
@@ -134,7 +135,7 @@ func toJSON(st coordinator.Status) jsonStatus {
 			LastSeen: unix(w.LastSeen), Running: []jsonRunning{},
 		}
 		for _, t := range w.Running {
-			jw.Running = append(jw.Running, jsonRunning{Task: t.String(), Progress: w.Progress[t]})
+			jw.Running = append(jw.Running, jsonRunning{Job: t.Job, Task: t.Task.String(), Progress: w.Progress[t]})
 		}
 		out.Workers = append(out.Workers, jw)
 	}

@@ -162,7 +162,7 @@ func TestEveryRPCTriggersLogHealing(t *testing.T) {
 				}
 			case "SubmitJob":
 				_, err := s.SubmitJob(ctx, &pb.SubmitJobRequest{Job: spec})
-				assertCode(t, err, codes.FailedPrecondition)
+				assertCode(t, err, codes.AlreadyExists) // the job it already runs
 			case "RequestTask":
 				_, err := s.RequestTask(ctx, &pb.RequestTaskRequest{WorkerId: w})
 				assertCode(t, err, codes.NotFound)
@@ -246,8 +246,8 @@ func TestLogHealingRetryBoundary(t *testing.T) {
 				assertCode(t, err, codes.Unavailable)
 			}
 			now = deadline
-			if st := jobStatus(t, s, sub.GetJobId()); st.GetState() != pb.JobState_JOB_STATE_MAPPING {
-				t.Fatalf("status at retry boundary %v; want mapping", st)
+			if st := jobStatus(t, s, sub.GetJobId()); st.GetState() != pb.JobState_JOB_STATE_PENDING {
+				t.Fatalf("status at retry boundary %v; want pending", st)
 			}
 			if got := register(t, s); got != "r2-w1" {
 				t.Fatalf("worker ID %s; failed recoveries must not count as restarts", got)

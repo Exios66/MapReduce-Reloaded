@@ -210,7 +210,7 @@ def test_run_recovers_and_serves_status(running, tmp_path):
     stub, channel = client(rpc)
     st = stub.GetJobStatus(coordinator_pb2.GetJobStatusRequest(job_id=sub.job_id))
     channel.close()
-    assert st.state == coordinator_pb2.JOB_STATE_MAPPING
+    assert st.state == coordinator_pb2.JOB_STATE_PENDING
 
 
 def test_run_without_log(running, tmp_path):

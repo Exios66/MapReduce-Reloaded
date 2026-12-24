@@ -30,9 +30,11 @@ type attempt struct {
 
 func (a attempt) task() Task { return Task{a.id.GetTask().GetKind(), a.id.GetTask().GetIndex()} }
 
-// model is what the server should hold for the running job (#154).
+// model is what the server should hold for one job (#154).
 type model struct {
 	job      string
+	priority int32
+	started  bool // a worker was given a task of it
 	m, r     int
 	shared   bool // map output goes to shared storage, where it outlives its worker
 	ended    bool // succeeded, failed or cancelled
@@ -44,13 +46,46 @@ type model struct {
 	live     map[string]attempt        // attempts that may still be accepted, by key
 	issued   map[string]bool           // every attempt number ever handed out, by key
 	reports  []*pb.ReportTaskRequest   // every report sent, to send again
-	workers  []string
-	reported map[string]bool    // attempts already reported, by key
-	given    map[string]attempt // attempts given up, by key, so a late report can name their worker
+	reported map[string]bool           // attempts already reported, by key
+	given    map[string]attempt        // attempts given up, by key, so a late report can name their worker
 }
 
 func key(id *pb.TaskAttemptId) string {
 	return fmt.Sprintf("%s/%v/%d/%d", id.GetTask().GetJobId(), id.GetTask().GetKind(), id.GetTask().GetIndex(), id.GetAttempt())
+}
+
+// running returns how many attempts at each of the job's tasks run.
+func (md *model) running() map[Task]int {
+	n := map[Task]int{}
+	for _, a := range md.live {
+		if !md.done[a.task()] && !md.ended {
+			n[a.task()]++
+		}
+	}
+	return n
+}
+
+// idle reports whether the job has a task to run that no worker runs.
+func (md *model) idle() bool {
+	kind, n, running := mapKind, md.m, md.running()
+	if md.mapsDone() {
+		kind, n = reduceKind, md.r
+	}
+	for i := range n {
+		if t := (Task{kind, uint32(i)}); !md.ended && !md.done[t] && running[t] == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// attempts returns how many attempts at the job's tasks run.
+func (md *model) attempts() int {
+	sum := 0
+	for _, n := range md.running() {
+		sum += n
+	}
+	return sum
 }
 
 func (md *model) mapsDone() bool {
@@ -73,11 +108,11 @@ func (md *model) total() map[string]int64 {
 }
 
 // TestModel drives the coordinator's RPCs with random calls from several
-// workers, against a model of the job: duplicate, late and stale reports,
+// workers, against a model of each job, up to three at a time: duplicate, late and stale reports,
 // failures with and without a bad record, map output lost from workers and
-// from shared storage, workers that expire, jobs of different shapes, some of
-// them cancelled, and restarts from the log. After each
-// call it checks the reply and the job's status against the model, and
+// from shared storage, workers that expire, jobs of different shapes and
+// priorities, some of them cancelled, and restarts from the log. After each
+// call it checks the reply and every job's status against its model, and
 // after each restart that the recovered state equals the state before it.
 func TestModel(t *testing.T) {
 	for i := range *modelRuns {
@@ -107,8 +142,9 @@ func runModel(t *testing.T, seed uint64) {
 	}
 	defer func() { _ = log.Close() }()
 
-	var md *model
-	var workers []string // carried from one job to the next
+	var models []*model // of every job, in the order submitted
+	byJob := map[string]*model{}
+	var workers []string
 	jobs := 0
 	fail := func(format string, args ...any) {
 		t.Helper()
@@ -124,23 +160,25 @@ func runModel(t *testing.T, seed uint64) {
 		r := 1 + rng.IntN(4)
 		sub, err := s.SubmitJob(ctx, &pb.SubmitJobRequest{Job: &pb.JobSpec{
 			Program: "wordcount", Inputs: []string{in}, Output: filepath.Join(dir, fmt.Sprintf("out-%d", jobs)),
-			NumReduceTasks: uint32(r), SplitSizeBytes: uint64(1 + rng.IntN(16)),
+			NumReduceTasks: uint32(r), SplitSizeBytes: uint64(1 + rng.IntN(16)), Priority: int32(rng.IntN(2)),
 		}})
 		if err != nil {
 			fail("submit: %v", err)
 		}
 		st, _ := s.GetJobStatus(ctx, &pb.GetJobStatusRequest{JobId: sub.GetJobId()})
-		md = &model{
-			job: sub.GetJobId(), m: int(st.GetMapTasksTotal()), r: r, shared: rng.IntN(2) == 0,
+		md := &model{
+			job: sub.GetJobId(), priority: s.jobs[sub.GetJobId()].spec.GetPriority(), m: int(st.GetMapTasksTotal()), r: r, shared: rng.IntN(2) == 0,
 			done: map[Task]bool{}, doneBy: map[Task]string{}, counts: map[Task]map[string]int64{},
 			live: map[string]attempt{}, issued: map[string]bool{}, reported: map[string]bool{},
 			given: map[string]attempt{},
 		}
-		md.workers = workers
+		models, byJob[md.job] = append(models, md), md
 	}
-	submit()
+	running := func() []*model {
+		return slices.DeleteFunc(slices.Clone(models), func(md *model) bool { return md.ended })
+	}
 
-	report := func(req *pb.ReportTaskRequest, a attempt, isNew bool) {
+	report := func(md *model, req *pb.ReportTaskRequest, a attempt, isNew bool) {
 		k := key(req.GetAttempt())
 		_, isLive := md.live[k]
 		// An attempt whose task a twin completed, or whose job ended, no
@@ -180,22 +218,29 @@ func runModel(t *testing.T, seed uint64) {
 		}
 	}
 
-	for step := range 150 {
-		if md.ended {
-			workers = md.workers
+	for step := range 250 {
+		if n := len(running()); n == 0 || n < 3 && rng.IntN(15) == 0 {
 			submit()
 		}
+		md := models[len(models)-1-rng.IntN(min(4, len(models)))] // also one that has ended
 		switch op := rng.IntN(20); {
-		case op < 2 || len(md.workers) == 0: // a worker joins
+		case op < 2 || len(workers) == 0: // a worker joins
 			host := fmt.Sprint("host-", rng.IntN(4)) // host-3 holds no split
 			reg, err := s.RegisterWorker(ctx, &pb.RegisterWorkerRequest{Worker: &pb.WorkerInfo{Host: host}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			md.workers = append(md.workers, reg.GetWorkerId())
+			workers = append(workers, reg.GetWorkerId())
 
 		case op < 8: // a worker asks for a task
-			w := md.workers[rng.IntN(len(md.workers))]
+			w := workers[rng.IntN(len(workers))]
+			// The job whose turn it is, if one has a task nobody runs.
+			var turn *model
+			for _, md := range running() {
+				if md.idle() && (turn == nil || md.priority > turn.priority || md.priority == turn.priority && md.attempts() < turn.attempts()) {
+					turn = md
+				}
+			}
 			resp, err := s.RequestTask(ctx, &pb.RequestTaskRequest{WorkerId: w})
 			if err != nil { // NotFound too: the model drops workers when the coordinator does
 				fail("step %d: request: %v", step, err)
@@ -204,8 +249,15 @@ func runModel(t *testing.T, seed uint64) {
 			if id == nil {
 				id = resp.GetReduceTask().GetAttempt()
 			}
+			if turn != nil && id.GetTask().GetJobId() != turn.job {
+				fail("step %d: got %v; want a task of %s", step, id, turn.job)
+			}
 			if id == nil {
 				continue
+			}
+			md := byJob[id.GetTask().GetJobId()]
+			if md.started = true; md.ended {
+				fail("step %d: %v offered of a job that has ended", step, id)
 			}
 			a := attempt{id, w}
 			if a.task().Kind == reduceKind && !md.mapsDone() {
@@ -266,17 +318,17 @@ func runModel(t *testing.T, seed uint64) {
 			default:
 				req.Outcome = &pb.ReportTaskRequest_Failure{Failure: &pb.TaskFailure{Message: "crash"}}
 			}
-			report(req, a, true)
+			report(md, req, a, true)
 
 		case op < 15: // a report arrives twice
 			if len(md.reports) == 0 {
 				continue
 			}
 			req := md.reports[rng.IntN(len(md.reports))]
-			report(req, attempt{req.GetAttempt(), req.GetWorkerId()}, false)
+			report(md, req, attempt{req.GetAttempt(), req.GetWorkerId()}, false)
 
 		case op < 17: // a heartbeat: the server cancels exactly the attempts given up
-			w := md.workers[rng.IntN(len(md.workers))]
+			w := workers[rng.IntN(len(workers))]
 			var running []*pb.TaskProgress
 			want := map[string]bool{}
 			for _, k := range slices.Sorted(maps.Keys(md.issued)) {
@@ -311,18 +363,17 @@ func runModel(t *testing.T, seed uint64) {
 
 		case op < 18: // every worker expires (a partition)
 			s.Expire(time.Now().Add(2 * time.Hour))
-			for k, a := range md.live {
-				md.stash(k, a)
-			}
-			clear(md.live)
-			for task, w := range md.doneBy {
-				if !md.shared && slices.Contains(md.workers, w) && md.done[task] && !md.ended {
-					md.done[task] = false
+			for _, md := range models {
+				md.stopAll()
+				for task, w := range md.doneBy {
+					if !md.shared && slices.Contains(workers, w) && md.done[task] && !md.ended {
+						md.done[task] = false
+					}
 				}
 			}
-			md.workers = nil
+			workers = nil
 
-		case op < 19 && rng.IntN(4) == 0: // a client cancels the job
+		case op < 19 && !md.ended && rng.IntN(4) == 0: // a client cancels the job
 			resp, err := s.CancelJob(ctx, &pb.CancelJobRequest{JobId: md.job})
 			if err != nil || resp.GetStatus().GetState() != pb.JobState_JOB_STATE_CANCELLED {
 				fail("step %d: cancel: %v, %v", step, resp, err)
@@ -330,23 +381,32 @@ func runModel(t *testing.T, seed uint64) {
 			md.ended, md.stopped = true, true
 
 		default: // the coordinator restarts from its log
-			before := snapshot(t, s, md.job)
+			before := map[string]state{}
+			for _, md := range models {
+				before[md.job] = snapshot(t, s, md.job)
+			}
 			if err := log.Close(); err != nil {
 				t.Fatal(err)
 			}
 			if s, log, err = Recover(cfg, logPath); err != nil {
 				fail("step %d: recover: %v", step, err)
 			}
-			if after := snapshot(t, s, md.job); !proto.Equal(before.status, after.status) || !maps.EqualFunc(before.skip, after.skip, slices.Equal) {
-				fail("step %d: after a restart\n%v\n%v\nwant\n%v\n%v", step, after.status, after.skip, before.status, before.skip)
+			for _, md := range models {
+				before, after := before[md.job], snapshot(t, s, md.job)
+				if !proto.Equal(before.status, after.status) || !maps.EqualFunc(before.skip, after.skip, slices.Equal) {
+					fail("step %d: after a restart\n%v\n%v\nwant\n%v\n%v", step, after.status, after.skip, before.status, before.skip)
+				}
+				md.stopAll()
 			}
-			for k, a := range md.live {
-				md.stash(k, a)
-			}
-			clear(md.live)
-			md.workers = nil
+			workers = nil
 		}
-		md.check(t, seed, step, s)
+		list, err := s.ListJobs(ctx, &pb.ListJobsRequest{})
+		if err != nil || len(list.GetJobs()) != len(models) {
+			fail("step %d: list %v, %v; want %d jobs", step, list, err, len(models))
+		}
+		for i, md := range models {
+			md.check(t, seed, step, s, list.GetJobs()[i])
+		}
 	}
 }
 
@@ -364,12 +424,16 @@ func (md *model) output(t Task, p uint32) *pb.PartitionLocation {
 	return md.location(t, p, md.doneBy[t])
 }
 
-func (md *model) stash(k string, a attempt) { md.given[k] = a }
+// stopAll gives up every attempt.
+func (md *model) stopAll() {
+	maps.Copy(md.given, md.live)
+	clear(md.live)
+}
 
 func (md *model) stale(k string) attempt { return md.given[k] }
 
 // check compares the job's status with the model.
-func (md *model) check(t *testing.T, seed uint64, step int, s *Server) {
+func (md *model) check(t *testing.T, seed uint64, step int, s *Server, listed *pb.JobSummary) {
 	t.Helper()
 	st, err := s.GetJobStatus(ctx, &pb.GetJobStatusRequest{JobId: md.job})
 	if err != nil {
@@ -406,6 +470,8 @@ func (md *model) check(t *testing.T, seed uint64, step int, s *Server) {
 		md.ended = true
 	case int(maps) == md.m:
 		ok = state == pb.JobState_JOB_STATE_REDUCING
+	case !md.started:
+		ok = state == pb.JobState_JOB_STATE_PENDING
 	default:
 		ok = state == pb.JobState_JOB_STATE_MAPPING
 	}
@@ -413,12 +479,8 @@ func (md *model) check(t *testing.T, seed uint64, step int, s *Server) {
 		t.Fatalf("seed %d step %d: state %v with %d/%d maps and %d/%d reduces done, failed %v, cancelled %v",
 			seed, step, state, maps, md.m, reduces, md.r, md.failed, md.stopped)
 	}
-	list, err := s.ListJobs(ctx, &pb.ListJobsRequest{})
-	if err != nil || len(list.GetJobs()) == 0 {
-		t.Fatalf("seed %d step %d: list %v, %v", seed, step, list, err)
-	}
-	if last := list.GetJobs()[len(list.GetJobs())-1].GetStatus(); last.GetJobId() != md.job || last.GetState() != state {
-		t.Fatalf("seed %d step %d: the last job listed is %v, want %s, %v", seed, step, last, md.job, state)
+	if got := listed.GetStatus(); got.GetJobId() != md.job || got.GetState() != state || listed.GetPriority() != md.priority {
+		t.Fatalf("seed %d step %d: listed %v, want %s, %v", seed, step, listed, md.job, state)
 	}
 }
 

@@ -25,6 +25,7 @@ import (
 func Recover(cfg Config, path string) (*Server, *wal.Log, error) {
 	cfg.IDPrefix = ""
 	s := NewServer(cfg)
+	s.replaying = true
 	restarts := 0
 	log, err := wal.Open(path, func(b []byte) error {
 		rec := &pb.LogRecord{}
@@ -39,16 +40,16 @@ func Recover(cfg Config, path string) (*Server, *wal.Log, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	// Clean up the ended jobs only now, when the log says which job runs:
+	// Clean up the ended jobs only now, when the log says which jobs run:
 	// a later job may write to the same output, and needs its TempDir.
 	for _, j := range s.replayEnded {
-		if s.active == nil || s.active.spec.GetOutput() != j.spec.GetOutput() {
+		if s.writer(j.output) == nil {
 			j.cleanup()
 		}
 	}
-	s.replayEnded = nil
+	s.replayEnded, s.replaying = nil, false
 	s.cfg.Log = log
-	s.compact() // replay may have forgotten jobs while the log was not set
+	s.forget() // jobs beyond a lower KeepJobs than the last coordinator's
 	rec := &pb.LogRecord{Record: &pb.LogRecord_Restarted{Restarted: &pb.Restarted{}}}
 	if err := s.record(rec, s.now()); err != nil {
 		return nil, nil, errors.Join(err, log.Close())
@@ -76,18 +77,19 @@ func (s *Server) replay(rec *pb.LogRecord) error {
 		s.submit(r.JobSubmitted, at)
 	case *pb.LogRecord_TaskAssigned:
 		id := r.TaskAssigned.GetAttempt()
-		if s.active == nil || s.active.id != id.GetTask().GetJobId() {
-			return fmt.Errorf("coordinator log: %v assigned outside the running job", id)
+		j := s.jobs[id.GetTask().GetJobId()]
+		if j == nil || j.ended {
+			return fmt.Errorf("coordinator log: %v assigned outside a running job", id)
 		}
 		t := Task{id.GetTask().GetKind(), id.GetTask().GetIndex()}
-		attempt, err := s.active.tasks.Assign(t, r.TaskAssigned.GetWorkerId(), at)
+		attempt, err := j.tasks.Assign(t, r.TaskAssigned.GetWorkerId(), at)
 		if err == nil && attempt != id.GetAttempt() {
 			err = fmt.Errorf("replayed as attempt %d", attempt)
 		}
 		if err != nil {
 			return fmt.Errorf("coordinator log: assigning %v: %w", id, err)
 		}
-		s.active.placed[t] = append(s.active.placed[t], r.TaskAssigned.GetLocality())
+		j.placed[t] = append(j.placed[t], r.TaskAssigned.GetLocality())
 	case *pb.LogRecord_TaskReported:
 		job := r.TaskReported.GetAttempt().GetTask().GetJobId()
 		j, ok := s.jobs[job]
@@ -102,19 +104,19 @@ func (s *Server) replay(rec *pb.LogRecord) error {
 			s.replayEnded = append(s.replayEnded, j)
 		}
 	case *pb.LogRecord_WorkerLost:
-		if s.active != nil {
-			s.active.tasks.ResetWorker(r.WorkerLost.GetWorkerId())
+		for _, j := range s.running {
+			j.tasks.ResetWorker(r.WorkerLost.GetWorkerId())
 		}
 	case *pb.LogRecord_JobCancelled:
-		job := r.JobCancelled.GetJobId()
-		if s.active == nil || s.active.id != job {
-			return fmt.Errorf("coordinator log: cancel of %q, which is not the running job", job)
+		j := s.jobs[r.JobCancelled.GetJobId()]
+		if j == nil || j.ended {
+			return fmt.Errorf("coordinator log: cancel of %q, which is not a running job", r.JobCancelled.GetJobId())
 		}
-		s.replayEnded = append(s.replayEnded, s.active)
-		s.cancel(s.active, at)
+		s.replayEnded = append(s.replayEnded, j)
+		s.cancel(j, at)
 	case *pb.LogRecord_Restarted:
-		if s.active != nil {
-			s.active.tasks.StopAll()
+		for _, j := range s.running {
+			j.tasks.StopAll()
 		}
 	default:
 		return fmt.Errorf("coordinator log: unknown record %v", rec)

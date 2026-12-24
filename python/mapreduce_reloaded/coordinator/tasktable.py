@@ -69,6 +69,11 @@ class LateParams(NamedTuple):
     # backup.
     min_runtime: float
 
+    def max_backups(self, n_workers: int) -> int:
+        """Returns how many backup attempts n_workers workers may be running
+        at once."""
+        return max(1, int(self.speculative_cap * n_workers))
+
 
 def percentile(sorted_values: list[float], p: float) -> float:
     """Returns the p-th percentile of sorted_values, which must not be empty
@@ -234,7 +239,7 @@ class TaskTable:
         A percentile is the linear interpolation between the closest ranks of
         the sorted values: at rank p/100*(n-1). backup does not use any of
         this."""
-        if self._running_backups() >= max(1, int(p.speculative_cap * n_workers)):
+        if self.running_backups() >= p.max_backups(n_workers):
             return None
         kind, tasks = self._phase()
         history = self._speeds.get(kind, {})
@@ -262,7 +267,7 @@ class TaskTable:
                 best = c
         return None if best is None else Task(kind, best[0])
 
-    def _running_backups(self) -> int:
+    def running_backups(self) -> int:
         """Returns the number of running backup attempts."""
         return sum(r.backup for ts in self._maps + self._reduces for r in ts.running.values())
 
@@ -452,6 +457,10 @@ class TaskTable:
                 for r in ts.running.values():
                     running.setdefault(r.worker, []).append(Task(kind, i))
         return running
+
+    def attempts_running(self) -> int:
+        """Returns the number of running attempts."""
+        return sum(len(ts.running) for tasks in (self._maps, self._reduces) for ts in tasks)
 
     def runs(self, id: Task, attempt: int, worker: str) -> bool:
         """Reports whether attempt of task id is running on worker."""

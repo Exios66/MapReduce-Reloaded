@@ -80,6 +80,16 @@ func init() {
 	})
 	api.Register("test.flaky", flaky)
 
+	talks := wordcount.Program // logs, then fails its first attempt
+	talks.Mapper = api.MapFunc(func(ctx api.Context, key, value []byte, out api.Emitter) error {
+		if first(ctx, api.MapTask) {
+			ctx.Logger().Info("about to fail", "key", string(key))
+			return errors.New("told you")
+		}
+		return wordcount.Map(ctx, key, value, out)
+	})
+	api.Register("test.talks", talks)
+
 	noSpace := wordcount.Program
 	noSpace.Mapper = api.MapFunc(func(ctx api.Context, key, value []byte, out api.Emitter) error {
 		if first(ctx, api.MapTask) && key[0] != '0' { // after the first record
@@ -653,6 +663,26 @@ func TestClusterStopsLosingAttempt(t *testing.T) {
 	}
 }
 
+// What an attempt's user code logs reaches the coordinator with its report,
+// without the worker's own messages.
+func TestClusterReportsLogs(t *testing.T) {
+	c := newCluster(t)
+	job := c.submit("test.talks")
+	c.addWorker()
+	c.wait(job)
+	assertGolden(t, c.output())
+	resp, err := c.srv.GetJobAttempts(c.ctx, &pb.GetJobAttemptsRequest{JobId: job})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, a := range resp.GetAttempts() {
+		if i == 0 && (a.GetOutcome() != "failed" || !strings.Contains(a.GetError(), "told you") || !strings.HasSuffix(a.GetLog(), " INFO about to fail key=0\n") || strings.Count(a.GetLog(), "\n") != 1) ||
+			i > 0 && (a.GetOutcome() != "completed" || a.GetError()+a.GetLog() != "") {
+			t.Errorf("attempt %d: %v", i, a)
+		}
+	}
+}
+
 // A running task's progress travels in the worker's heartbeats to the
 // coordinator's status: above 0 once the task has read some input.
 func TestClusterReportsProgress(t *testing.T) {
@@ -665,7 +695,7 @@ func TestClusterReportsProgress(t *testing.T) {
 	} {
 		t.Run(program, func(t *testing.T) {
 			c := newCluster(t)
-			c.submit(program)
+			job := c.submit(program)
 			kill := c.addWorker()
 			<-tc.stuck
 			var got float32
@@ -675,7 +705,7 @@ func TestClusterReportsProgress(t *testing.T) {
 				}
 				time.Sleep(10 * time.Millisecond)
 				if w := c.srv.Status().Workers; len(w) > 0 {
-					got = w[0].Progress[tc.task]
+					got = w[0].Progress[coordinator.JobTask{Job: job, Task: tc.task}]
 				}
 			}
 			kill()

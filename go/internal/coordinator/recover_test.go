@@ -363,8 +363,8 @@ func TestReplayKeepsReusedOutput(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(out, mrtask.TempDir)); err != nil {
 		t.Fatalf("running job's TempDir after a restart: %v", err)
 	}
-	if st := jobStatus(t, s, second); st.GetState() != pb.JobState_JOB_STATE_MAPPING {
-		t.Fatalf("second job %v; want it still mapping", st)
+	if st := jobStatus(t, s, second); st.GetState() != pb.JobState_JOB_STATE_PENDING {
+		t.Fatalf("second job %v; want it still pending", st)
 	}
 }
 

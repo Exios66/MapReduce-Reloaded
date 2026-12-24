@@ -23,7 +23,7 @@ type source coordinator.Status
 
 func (s source) Status() coordinator.Status { return coordinator.Status(s) }
 
-var m0 = coordinator.Task{Kind: pb.TaskKind_TASK_KIND_MAP, Index: 0}
+var m0 = coordinator.JobTask{Job: "job-1", Task: coordinator.Task{Kind: pb.TaskKind_TASK_KIND_MAP, Index: 0}}
 
 // at is when the status was taken: job-1 has run for 2.5 s, and job-2 ran
 // for 90 s. job-3 was replayed from a log with no times.
@@ -44,10 +44,10 @@ var status = source{
 		JobId: "job-3", State: pb.JobState_JOB_STATE_SUCCEEDED,
 	}},
 	Workers: []coordinator.WorkerStatus{
-		{Worker: coordinator.Worker{ID: "w2", LastSeen: at.Add(-3 * time.Second), Info: &pb.WorkerInfo{Host: "host-b", Zone: "zone-x", Slots: 4}}, Running: []coordinator.Task{m0}, Progress: map[coordinator.Task]float32{m0: 0.426}},
+		{Worker: coordinator.Worker{ID: "w2", LastSeen: at.Add(-3 * time.Second), Info: &pb.WorkerInfo{Host: "host-b", Zone: "zone-x", Slots: 4}}, Running: []coordinator.JobTask{m0}, Progress: map[coordinator.JobTask]float32{m0: 0.426}},
 		{Worker: coordinator.Worker{ID: "w3"}},
 	},
-	Lost: []coordinator.LostWorker{{ID: "w1", At: time.Now(), Tasks: []coordinator.Task{m0}}},
+	Lost: []coordinator.LostWorker{{ID: "w1", At: time.Now(), Tasks: []coordinator.JobTask{m0}}},
 }
 
 func get(t *testing.T, path string) (*http.Response, string) {
@@ -328,8 +328,11 @@ func TestStatusJSON(t *testing.T) {
 		t.Errorf("job-3 = %v", j3)
 	}
 	run := doc.Workers[0]["running"].([]any)[0].(map[string]any)
-	if run["task"] != m0.String() {
-		t.Errorf("running task %v, want %v", run["task"], m0)
+	if run["job"] != "job-1" || run["task"] != "TASK_KIND_MAP 0" || len(run) != 3 {
+		t.Errorf("running %v, want %v", run, m0)
+	}
+	if got := doc.Lost[0]["tasks"].([]any)[0]; got != "job-1 TASK_KIND_MAP 0" {
+		t.Errorf("lost %v, want %v", got, m0)
 	}
 	if doc.Workers[1]["last_seen"] != nil {
 		t.Errorf("a worker never seen has last_seen %v", doc.Workers[1]["last_seen"])

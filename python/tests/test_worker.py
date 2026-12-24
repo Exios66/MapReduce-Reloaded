@@ -251,6 +251,27 @@ def test_failed_attempts_are_retried(cluster, expected):
     assert dict(st.counters.values) == expected()
 
 
+def test_logs_are_reported(cluster):
+    """What an attempt's user code logs reaches the coordinator with its
+    report, without the worker's own messages."""
+
+    @mapper
+    def talks(ctx, key, value):
+        if ctx.task.index == 0 and ctx.task.attempt == 0:
+            ctx.logger.warning("about to fail on %s", key.decode())
+            raise ValueError("told you")
+        return wc_map(ctx, key, value)
+
+    c = cluster(1, {"talks": Program(talks, wc_sum)})
+    job = c.submit("talks")
+    c.wait(job)
+    req = coordinator_pb2.GetJobAttemptsRequest(job_id=job)
+    first, *rest = c.workers[0].stub.GetJobAttempts(req).attempts
+    assert first.outcome == "failed" and "told you" in first.error
+    assert first.log.endswith(" WARN about to fail on 0\n") and first.log.count("\n") == 1
+    assert rest and all((a.outcome, a.error, a.log) == ("completed", "", "") for a in rest)
+
+
 def test_bad_records_are_skipped(cluster, tmp_path):
     """A job whose mapper always fails on a record completes without it (§4.6)."""
 
