@@ -74,7 +74,8 @@ type Config struct {
 	KeepJobs int
 	// MaxTaskFailures fails the job once one task has failed this many
 	// times, with the last error (#176). Attempts that could not fetch lost
-	// map output do not count. Zero means no limit.
+	// map output do not count, but for a map task each loss of its output
+	// from shared storage does (ADR 0026). Zero means no limit.
 	MaxTaskFailures int
 	// Now, if set, replaces time.Now as the coordinator's clock, for tests
 	// of a clock that is set back.
@@ -168,6 +169,7 @@ type job struct {
 	ran      map[Task]pb.Locality      // of each task's accepted attempt
 	since    time.Time                 // when the job began holding back tasks, if it has
 	err      string                    // why the job failed, if it did
+	stopped  bool                      // a client cancelled it
 	attempts []AttemptRange            // of the job, attempted in order by the coordinator's clock
 
 	submitted, finished time.Time // finished is zero while the job runs
@@ -188,10 +190,10 @@ func (s *Server) Shutdown() {
 }
 
 // Expire declares dead every worker not heard from within WorkerTimeout of
-// now, and returns their IDs. Their running tasks and completed map tasks
-// become idle again, since map output lives on the worker's disk; their
-// completed reduce tasks stay done, since that output is in the job's
-// output directory (§3.3). A dead worker that calls again is told to
+// now, and returns their IDs. Their running tasks become idle again, and so
+// do their completed map tasks whose output lived on the worker's disk;
+// those with output in shared storage (ADR 0026), and completed reduce
+// tasks, whose output is in the job's output directory, stay done (§3.3). A dead worker that calls again is told to
 // register anew.
 // A zero WorkerTimeout disables expiration. Log failures do not prevent
 // workers from expiring or their tasks from being reset.
@@ -368,7 +370,7 @@ func (s *Server) SubmitJob(ctx context.Context, req *pb.SubmitJobRequest) (*pb.S
 	if err := mrtask.Setup(ctx, spec.Output); err != nil {
 		return nil, status.Error(codes.FailedPrecondition, err.Error())
 	}
-	rec := &pb.JobSubmitted{JobId: fmt.Sprintf("job-%s%d", s.cfg.IDPrefix, s.seq+1), Job: m, Splits: splits}
+	rec := &pb.JobSubmitted{JobId: fmt.Sprintf("job-%s%d", s.cfg.IDPrefix, s.seq+1), Job: m, Splits: splits, Rules: currentRules}
 	now := s.now()
 	if err := s.record(&pb.LogRecord{Record: &pb.LogRecord_JobSubmitted{JobSubmitted: rec}}, now); err != nil {
 		return nil, err
@@ -377,8 +379,14 @@ func (s *Server) SubmitJob(ctx context.Context, req *pb.SubmitJobRequest) (*pb.S
 	slog.Info("job submitted", "job", rec.GetJobId(), "program", m.GetProgram(), "inputs", len(m.GetInputs()),
 		"output", m.GetOutput(), "map_tasks", len(splits), "reduce_tasks", m.GetNumReduceTasks(),
 		"combiner", m.GetUseCombiner(), "workers", s.workers.Len())
+	s.warnUnrunnable(rec.GetJobId(), m)
 	return &pb.SubmitJobResponse{JobId: rec.GetJobId()}, nil
 }
+
+// currentRules is the JobSubmitted.rules of the jobs this coordinator
+// accepts: map output in shared storage survives its worker, and a job ends
+// with its last reduce task (ADR 0026).
+const currentRules = 1
 
 // submit makes the job rec describes, submitted at at, the active one,
 // advances the job sequence, and forgets old jobs according to cfg.KeepJobs.
@@ -393,6 +401,7 @@ func (s *Server) submit(rec *pb.JobSubmitted, at time.Time) {
 		ran:       map[Task]pb.Locality{},
 		submitted: at,
 	}
+	j.tasks.legacy = rec.GetRules() == 0
 	s.jobs[j.id], s.active = j, j
 	s.order = append(s.order, j)
 	// From the ID, not a count: a compacted log no longer holds every job.
@@ -459,6 +468,8 @@ func (s *Server) compact() {
 			return kept(r.TaskReported.GetAttempt().GetTask().GetJobId()), nil
 		case *pb.LogRecord_WorkerLost:
 			return kept(last), nil
+		case *pb.LogRecord_JobCancelled:
+			return kept(r.JobCancelled.GetJobId()), nil
 		default: // Restarted, and anything newer: keep what is not understood
 			return true, nil
 		}
@@ -471,7 +482,8 @@ func (s *Server) compact() {
 // RequestTask hands an idle worker its next task: map tasks first, the
 // nearest to their input (§3.4), reduce tasks once every map task has
 // completed (§3.1), then backup attempts if enabled (§3.6, or LATE).
-// It returns a wait instruction when no task is ready, or a shutdown
+// It returns a wait instruction when no task is ready or the worker cannot
+// run the job (ADR 0027), or a shutdown
 // instruction after Shutdown. Errors are NotFound for an unknown worker,
 // Internal if assigning a task fails, or Unavailable if recording it fails
 // or a prior log failure remains unrecovered.
@@ -488,7 +500,7 @@ func (s *Server) RequestTask(_ context.Context, req *pb.RequestTaskRequest) (*pb
 	if s.stopping {
 		return &pb.RequestTaskResponse{Assignment: &pb.RequestTaskResponse_Shutdown{Shutdown: &pb.ShutdownInstruction{}}}, nil
 	}
-	if s.active != nil && !req.GetPaused() {
+	if s.active != nil && !req.GetPaused() && missing(s.workerInfo(worker).GetCapabilities(), s.active.spec) == "" {
 		info := s.workerInfo(worker)
 		t, ok := s.active.tasks.Next(func(i uint32) int { return int(locality(s.active.splits[i], info)) })
 		backup := false
@@ -685,6 +697,10 @@ func (s *Server) report(j *job, req *pb.ReportTaskRequest, at time.Time) (accept
 			s.end(j, fmt.Sprintf("%v cannot run: %s", t, f.GetMessage()), at)
 		case s.cfg.MaxTaskFailures > 0 && n >= s.cfg.MaxTaskFailures && f.GetLostOutput() == nil:
 			s.end(j, fmt.Sprintf("%v failed %d times; the last error: %s", t, n, f.GetMessage()), at)
+		case s.cfg.MaxTaskFailures > 0 && s.lostShared(j, f.GetLostOutput()) >= s.cfg.MaxTaskFailures:
+			m := Task{pb.TaskKind_TASK_KIND_MAP, f.GetLostOutput().GetMapIndex()}
+			s.end(j, fmt.Sprintf("%v failed, or its output was lost from shared storage, %d times; the last error: %s",
+				m, j.tasks.Failures(m), f.GetMessage()), at)
 		case limit != nil && uint64(j.tasks.Skipped()) > *limit:
 			s.end(j, fmt.Sprintf("more than %d bad records to skip", *limit), at)
 		}
@@ -703,6 +719,15 @@ func (s *Server) report(j *job, req *pb.ReportTaskRequest, at time.Time) (accept
 		}
 	}
 	return accepted, s.active != j, err
+}
+
+// lostShared returns how often the map task that wrote lost has failed or
+// lost its output, if lost names an output in shared storage, and 0 if not.
+func (s *Server) lostShared(j *job, lost *pb.PartitionLocation) int {
+	if lost == nil || lost.GetWorkerAddress() != "" {
+		return 0
+	}
+	return j.tasks.Failures(Task{pb.TaskKind_TASK_KIND_MAP, lost.GetMapIndex()})
 }
 
 // end ends j at at if it is the active job: it failed with err, or
@@ -740,6 +765,8 @@ func (j *job) status() *pb.GetJobStatusResponse {
 	mapsDone, reducesDone := j.tasks.Progress()
 	state := pb.JobState_JOB_STATE_MAPPING
 	switch {
+	case j.stopped:
+		state = pb.JobState_JOB_STATE_CANCELLED
 	case j.err != "":
 		state = pb.JobState_JOB_STATE_FAILED
 	case j.tasks.Done():
@@ -750,7 +777,7 @@ func (j *job) status() *pb.GetJobStatusResponse {
 	backups, won := j.tasks.Backups()
 	near := map[pb.Locality]uint32{}
 	for t, l := range j.ran {
-		if st, _ := j.tasks.State(t); st == pb.TaskState_TASK_STATE_COMPLETED {
+		if st, _ := j.tasks.State(t); st == pb.TaskState_TASK_STATE_COMPLETED || j.tasks.Done() {
 			near[l]++
 		}
 	}

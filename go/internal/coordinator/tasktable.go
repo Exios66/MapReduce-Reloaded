@@ -30,7 +30,7 @@ type task struct {
 	worker   string                  // worker of the accepted attempt, once completed
 	outputs  []*pb.PartitionLocation // map tasks: one per partition, once completed
 	crashes  map[uint64]int          // attempts that crashed on each record
-	failures int                     // failed attempts, except fetches of lost map output
+	failures int                     // failed attempts, except fetches of lost map output, and losses of its output from shared storage
 	skip     []uint64                // records later attempts skip
 }
 
@@ -57,10 +57,11 @@ const SkipAfter = 2
 //
 // A task returns to IDLE when its last running attempt fails or its worker
 // is lost. A completed map task also returns to IDLE when its worker is
-// lost or a reduce task cannot fetch its output, since that output was on
-// the worker's disk; a completed reduce
-// task's output is in the global file system, so it stays done (§3.3).
-// The first attempt to complete wins; later reports are rejected.
+// lost, if its output was on the worker's disk, or when a reduce task cannot
+// fetch its output. Output in shared storage outlives the worker (ADR 0026),
+// as a completed reduce task's output in the global file system does, so
+// such tasks stay done (§3.3). The first attempt to complete wins; later
+// reports are rejected.
 //
 // Near the end of a phase, an in-progress task may get one backup attempt
 // on another worker, so that one slow machine does not hold up the job
@@ -72,6 +73,11 @@ type TaskTable struct {
 	skipped       int // records on every task's skip list
 	backups       int // backup attempts started
 	backupWins    int // tasks completed by a backup attempt
+
+	// legacy replays a log written before the table's rules changed
+	// (JobSubmitted.rules 0): a lost worker's completed map tasks all return
+	// to IDLE, wherever their output is, and Done needs every map task.
+	legacy bool
 
 	// speeds is each worker's record of completed attempts, per kind of
 	// task, for LateBackup.
@@ -422,7 +428,8 @@ func (t *TaskTable) Fail(id Task, attempt uint32, worker string, f *pb.TaskFailu
 }
 
 // Failures returns how many attempts of a task failed, not counting those
-// that could not fetch lost map output, or 0 for an invalid task.
+// that could not fetch lost map output but, for a map task, counting each
+// loss of its output from shared storage. It is 0 for an invalid task.
 func (t *TaskTable) Failures(id Task) int {
 	ts, err := t.task(id)
 	if err != nil {
@@ -442,22 +449,45 @@ func (t *TaskTable) Skip(id Task) ([]uint64, error) {
 }
 
 // lose makes a completed map task idle if its output for lost's partition
-// is still where lost says. One already run again elsewhere is kept.
+// is still where lost says. One already run again elsewhere is kept. A lost
+// worker is not the map task's fault, but a loss from shared storage counts
+// as a failure of the task, since nothing else bounds how often storage that
+// keeps losing files makes it run.
 func (t *TaskTable) lose(lost *pb.PartitionLocation) {
-	i, p, addr := lost.GetMapIndex(), lost.GetPartition(), lost.GetWorkerAddress()
-	if addr == "" || int(i) >= len(t.maps) {
+	i, p, addr, uri := lost.GetMapIndex(), lost.GetPartition(), lost.GetWorkerAddress(), lost.GetUri()
+	if addr == "" && uri == "" || int64(i) >= int64(len(t.maps)) {
 		return
 	}
-	if ts := &t.maps[i]; int(p) < len(ts.outputs) && ts.outputs[p].GetWorkerAddress() == addr {
-		ts.state, ts.worker, ts.outputs = pb.TaskState_TASK_STATE_IDLE, "", nil
-		t.mapsDone--
+	ts := &t.maps[i]
+	if int64(p) >= int64(len(ts.outputs)) || ts.outputs[p].GetWorkerAddress() != addr {
+		return
 	}
+	if addr == "" {
+		if ts.outputs[p].GetUri() != uri {
+			return
+		}
+		ts.failures++
+	}
+	t.reset(ts)
+}
+
+// reset makes a completed map task idle again.
+func (t *TaskTable) reset(ts *task) {
+	ts.state, ts.worker, ts.outputs = pb.TaskState_TASK_STATE_IDLE, "", nil
+	t.mapsDone--
+}
+
+// onWorker reports whether a completed map task's output is on the disk of
+// the worker that wrote it, and not in shared storage.
+func (ts *task) onWorker() bool {
+	return slices.ContainsFunc(ts.outputs, func(o *pb.PartitionLocation) bool { return o.GetWorkerAddress() != "" })
 }
 
 // ResetWorker handles the loss of a worker (§3.3): its running attempts
-// stop, its completed map tasks must run again, and its record of completed
-// attempts for LateBackup is forgotten, so that a dead worker does not
-// count in the slow-node percentile. It returns the tasks that became idle.
+// stop, its completed map tasks whose output was on its disk must run again,
+// and its record of completed attempts for LateBackup is forgotten, so that
+// a dead worker does not count in the slow-node percentile. It returns the
+// tasks that became idle.
 func (t *TaskTable) ResetWorker(worker string) []Task {
 	for _, history := range t.speeds {
 		delete(history, worker)
@@ -465,9 +495,11 @@ func (t *TaskTable) ResetWorker(worker string) []Task {
 	var reset []Task
 	for i := range t.maps {
 		ts := &t.maps[i]
-		if ts.state == pb.TaskState_TASK_STATE_COMPLETED && ts.worker == worker {
-			ts.state, ts.worker, ts.outputs = pb.TaskState_TASK_STATE_IDLE, "", nil
-			t.mapsDone--
+		if ts.state == pb.TaskState_TASK_STATE_COMPLETED {
+			if ts.worker != worker || !t.legacy && !ts.onWorker() {
+				continue
+			}
+			t.reset(ts)
 			reset = append(reset, Task{pb.TaskKind_TASK_KIND_MAP, uint32(i)})
 		} else if ts.stopAttemptsOn(worker) {
 			reset = append(reset, Task{pb.TaskKind_TASK_KIND_MAP, uint32(i)})
@@ -537,8 +569,14 @@ func (t *TaskTable) Runs(id Task, attempt uint32, worker string) bool {
 	return err == nil && ts.runsOn(attempt, worker)
 }
 
-// Progress returns the number of completed map and reduce tasks.
-func (t *TaskTable) Progress() (maps, reduces int) { return t.mapsDone, t.reducesDone }
+// Progress returns the number of completed map and reduce tasks. Once the
+// job is done every map task counts, even one whose output was then lost.
+func (t *TaskTable) Progress() (maps, reduces int) {
+	if t.Done() {
+		return len(t.maps), t.reducesDone
+	}
+	return t.mapsDone, t.reducesDone
+}
 
 // Skipped returns the number of records on every task's skip list.
 func (t *TaskTable) Skipped() int { return t.skipped }
@@ -547,9 +585,12 @@ func (t *TaskTable) Skipped() int { return t.skipped }
 // backup attempt completed (§3.6).
 func (t *TaskTable) Backups() (started, won int) { return t.backups, t.backupWins }
 
-// Done reports whether every task has completed.
+// Done reports whether the job is done: every reduce task has completed.
+// Each needed every map task's output, so all of those had completed too, and
+// one whose output has been lost since need not run again: nothing will read
+// it.
 func (t *TaskTable) Done() bool {
-	return t.mapsDone == len(t.maps) && t.reducesDone == len(t.reduces)
+	return t.reducesDone == len(t.reduces) && (!t.legacy || t.mapsDone == len(t.maps))
 }
 
 func (t *TaskTable) task(id Task) (*task, error) {

@@ -705,7 +705,7 @@ func TestExpire(t *testing.T) {
 	s.cfg.WorkerTimeout = time.Minute
 	resp, _ := s.RequestTask(ctx, &pb.RequestTaskRequest{WorkerId: w})
 	_, err := s.ReportTask(ctx, &pb.ReportTaskRequest{WorkerId: w, Attempt: resp.GetMapTask().GetAttempt(), Outcome: &pb.ReportTaskRequest_Success{
-		Success: &pb.TaskSuccess{Outputs: []*pb.PartitionLocation{{MapIndex: 0, Partition: 0, Uri: "file:///map-output"}}},
+		Success: &pb.TaskSuccess{Outputs: []*pb.PartitionLocation{{MapIndex: 0, Partition: 0, WorkerAddress: "w:7070"}}},
 	}})
 	if err != nil {
 		t.Fatal(err)

@@ -1,6 +1,7 @@
 package coordinator
 
 import (
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -24,7 +25,16 @@ const (
 func outputs(i uint32, r int) []*pb.PartitionLocation {
 	locs := make([]*pb.PartitionLocation, r)
 	for p := range locs {
-		locs[p] = &pb.PartitionLocation{MapIndex: i, Partition: uint32(p), Uri: "file:///map-output"}
+		locs[p] = &pb.PartitionLocation{MapIndex: i, Partition: uint32(p), WorkerAddress: "worker:7070"}
+	}
+	return locs
+}
+
+// sharedOutputs is outputs for a map task that wrote to shared storage.
+func sharedOutputs(i uint32, r int, attempt uint32) []*pb.PartitionLocation {
+	locs := outputs(i, r)
+	for p, loc := range locs {
+		loc.WorkerAddress, loc.Uri = "", fmt.Sprintf("file:///out/_temporary/map-%d-r-%d.attempt-%d", i, p, attempt)
 	}
 	return locs
 }
@@ -231,6 +241,84 @@ func TestFailWithLostOutput(t *testing.T) {
 		t.Fatal("no task to run")
 	}
 	checkCounts(t, tt)
+}
+
+// Map output in shared storage survives the worker that wrote it, so only
+// the lost worker's running attempts and local outputs run again (ADR 0026).
+func TestResetWorkerKeepsSharedOutput(t *testing.T) {
+	tt := NewTaskTable(3, 2)
+	m0, m1, m2 := Task{mapKind, 0}, Task{mapKind, 1}, Task{mapKind, 2}
+	if ok, err := tt.Complete(m0, mustAssign(t, tt, m0, "w1"), "w1", sharedOutputs(0, 2, 0)); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if ok, err := tt.Complete(m1, mustAssign(t, tt, m1, "w1"), "w1", outputs(1, 2)); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	mustAssign(t, tt, m2, "w1")
+	if got, want := tt.ResetWorker("w1"), []Task{m1, m2}; !slices.Equal(got, want) {
+		t.Fatalf("ResetWorker = %v, want %v", got, want)
+	}
+	assertState(t, tt, m0, completed)
+	checkCounts(t, tt)
+}
+
+// A reduce that finds a map output missing from shared storage sends that map
+// task back to idle, if the output is still the task's. Each loss counts as
+// a failed attempt of the map task, so that storage which loses every file
+// cannot keep the job running for ever (ADR 0026).
+func TestFailWithLostSharedOutput(t *testing.T) {
+	tt := NewTaskTable(1, 1)
+	m0, r0 := Task{mapKind, 0}, Task{reduceKind, 0}
+	for n := range uint32(2) {
+		attempt := mustAssign(t, tt, m0, "w1")
+		if _, err := tt.Complete(m0, attempt, "w1", sharedOutputs(0, 1, attempt)); err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range []*pb.PartitionLocation{{}, sharedOutputs(0, 1, 99)[0], {Uri: "file:///elsewhere", WorkerAddress: "w1:7000"}} {
+			if err := tt.Fail(r0, mustAssign(t, tt, r0, "w2"), "w2", &pb.TaskFailure{LostOutput: l}); err != nil {
+				t.Fatal(err)
+			}
+			assertState(t, tt, m0, completed)
+		}
+		if err := tt.Fail(r0, mustAssign(t, tt, r0, "w2"), "w2", &pb.TaskFailure{LostOutput: tt.Sources(0)[0]}); err != nil {
+			t.Fatal(err)
+		}
+		assertState(t, tt, m0, idle)
+		if got := tt.Failures(m0); got != int(n)+1 {
+			t.Fatalf("map 0 failed %d times after %d losses, want %d", got, n+1, n+1)
+		}
+		checkCounts(t, tt)
+	}
+	if n := tt.Failures(r0); n != 0 {
+		t.Fatalf("reduce 0 failed %d times; a lost map output is not its fault", n)
+	}
+}
+
+// Once every reduce task has completed nothing will read map output again,
+// so a job whose last worker with some died is done, and does not run those
+// map tasks again (§3.3). A log written before that rule replays by the old
+// one.
+func TestDoneWithoutLostMaps(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		tt := NewTaskTable(1, 1)
+		tt.legacy = legacy
+		m0, r0 := Task{mapKind, 0}, Task{reduceKind, 0}
+		if _, err := tt.Complete(m0, mustAssign(t, tt, m0, "w1"), "w1", outputs(0, 1)); err != nil {
+			t.Fatal(err)
+		}
+		a := mustAssign(t, tt, r0, "w2")
+		tt.ResetWorker("w1")
+		assertState(t, tt, m0, idle)
+		if tt.Done() {
+			t.Fatal("done before the reduce task")
+		}
+		if _, err := tt.Complete(r0, a, "w2", nil); err != nil {
+			t.Fatal(err)
+		}
+		if tt.Done() == legacy {
+			t.Fatalf("legacy %v: Done = %v", legacy, tt.Done())
+		}
+	}
 }
 
 // A record is skipped once SkipAfter attempts have crashed on it. Crashes
@@ -722,7 +810,7 @@ func TestErrors(t *testing.T) {
 		t.Errorf("backed a task up twice: %d, %v", a, err)
 	}
 	nowhere := outputs(0, 2)
-	nowhere[1].Uri = ""
+	nowhere[1].WorkerAddress = ""
 	for _, bad := range [][]*pb.PartitionLocation{outputs(0, 1), outputs(1, 2), nowhere, {nil, nil}, nil} {
 		if ok, err := tt.Complete(m0, a, "w1", bad); ok || err == nil {
 			t.Errorf("Complete accepted outputs %v", bad)
@@ -763,7 +851,11 @@ func TestInvariants(t *testing.T) {
 					attempts[next]++
 				}
 			case 1:
-				ok, err := tt.Complete(id, uint32(rng.IntN(3)), workers[rng.IntN(len(workers))], outputs(id.Index, r))
+				outs := outputs(id.Index, r)
+				if rng.IntN(2) == 0 {
+					outs = sharedOutputs(id.Index, r, 0)
+				}
+				ok, err := tt.Complete(id, uint32(rng.IntN(3)), workers[rng.IntN(len(workers))], outs)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -810,7 +902,10 @@ func checkCounts(t *testing.T, tt *TaskTable) {
 		return n
 	}
 	maps, reduces := tt.Progress()
-	if count(tt.maps) != maps || count(tt.reduces) != reduces {
+	if tt.Done() && maps != len(tt.maps) {
+		t.Fatalf("a job that is done says %d of %d maps are", maps, len(tt.maps))
+	}
+	if maps = tt.mapsDone; count(tt.maps) != maps || count(tt.reduces) != reduces {
 		t.Fatalf("Progress = %d, %d; states say %d, %d", maps, reduces, count(tt.maps), count(tt.reduces))
 	}
 	for _, ts := range tt.maps {

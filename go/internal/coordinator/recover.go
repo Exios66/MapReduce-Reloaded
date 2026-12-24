@@ -70,6 +70,9 @@ func (s *Server) replay(rec *pb.LogRecord) error {
 	}
 	switch r := rec.GetRecord().(type) {
 	case *pb.LogRecord_JobSubmitted:
+		if n := r.JobSubmitted.GetRules(); n > currentRules {
+			return fmt.Errorf("coordinator log: %s follows rules %d, of a newer coordinator than this one, which knows up to %d", r.JobSubmitted.GetJobId(), n, currentRules)
+		}
 		s.submit(r.JobSubmitted, at)
 	case *pb.LogRecord_TaskAssigned:
 		id := r.TaskAssigned.GetAttempt()
@@ -102,6 +105,13 @@ func (s *Server) replay(rec *pb.LogRecord) error {
 		if s.active != nil {
 			s.active.tasks.ResetWorker(r.WorkerLost.GetWorkerId())
 		}
+	case *pb.LogRecord_JobCancelled:
+		job := r.JobCancelled.GetJobId()
+		if s.active == nil || s.active.id != job {
+			return fmt.Errorf("coordinator log: cancel of %q, which is not the running job", job)
+		}
+		s.replayEnded = append(s.replayEnded, s.active)
+		s.cancel(s.active, at)
 	case *pb.LogRecord_Restarted:
 		if s.active != nil {
 			s.active.tasks.StopAll()

@@ -18,11 +18,18 @@ import (
 	"github.com/exios66/mapreduce-reloaded/go/pkg/api"
 )
 
+// The values of JobSpec.shuffle: where map output waits for the reduce tasks
+// (ADR 0026). Empty means ShuffleWorker.
+const (
+	ShuffleWorker  = "worker"
+	ShuffleStorage = "storage"
+)
+
 // JobSpec returns the job m describes, with its program loaded from its job
 // file (ADR 0015) or, without one, looked up in the registry by name. It
 // validates the result. A nonempty source takes precedence over the name
 // and may run package initializers. It returns load, unknown program or
-// partitioner, URI conversion, and job validation errors.
+// partitioner or shuffle, URI conversion, and job validation errors.
 func JobSpec(m *pb.JobSpec) (api.JobSpec, error) {
 	var p api.Program
 	if src := m.GetProgramSource(); src != "" {
@@ -42,6 +49,11 @@ func JobSpec(m *pb.JobSpec) (api.JobSpec, error) {
 		p.Partitioner = nil
 	default:
 		return api.JobSpec{}, fmt.Errorf("wire: unknown partitioner %q", name)
+	}
+	switch m.GetShuffle() {
+	case "", ShuffleWorker, ShuffleStorage:
+	default:
+		return api.JobSpec{}, fmt.Errorf("wire: unknown shuffle %q; it must be worker or storage", m.GetShuffle())
 	}
 	if !m.GetUseCombiner() {
 		p.Combiner = nil
