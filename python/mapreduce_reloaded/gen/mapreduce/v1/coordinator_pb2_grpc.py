@@ -65,6 +65,16 @@ class CoordinatorServiceStub:
                 request_serializer=mapreduce_dot_v1_dot_coordinator__pb2.GetJobStatusRequest.SerializeToString,
                 response_deserializer=mapreduce_dot_v1_dot_coordinator__pb2.GetJobStatusResponse.FromString,
                 _registered_method=True)
+        self.CancelJob = channel.unary_unary(
+                '/mapreduce.v1.CoordinatorService/CancelJob',
+                request_serializer=mapreduce_dot_v1_dot_coordinator__pb2.CancelJobRequest.SerializeToString,
+                response_deserializer=mapreduce_dot_v1_dot_coordinator__pb2.CancelJobResponse.FromString,
+                _registered_method=True)
+        self.ListJobs = channel.unary_unary(
+                '/mapreduce.v1.CoordinatorService/ListJobs',
+                request_serializer=mapreduce_dot_v1_dot_coordinator__pb2.ListJobsRequest.SerializeToString,
+                response_deserializer=mapreduce_dot_v1_dot_coordinator__pb2.ListJobsResponse.FromString,
+                _registered_method=True)
 
 
 class CoordinatorServiceServicer:
@@ -118,6 +128,24 @@ class CoordinatorServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def CancelJob(self, request, context):
+        """A client stops the running job. Its workers hear it with their next
+        heartbeat, and its uncommitted files are removed. Cancelling a job that
+        was already cancelled succeeds, so a client may retry; one that ended
+        another way is FAILED_PRECONDITION, and an unknown one NOT_FOUND.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ListJobs(self, request, context):
+        """A client lists the jobs the coordinator remembers, in the order
+        submitted: the running one, and the ended ones it still keeps.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_CoordinatorServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -150,6 +178,16 @@ def add_CoordinatorServiceServicer_to_server(servicer, server):
                     servicer.GetJobStatus,
                     request_deserializer=mapreduce_dot_v1_dot_coordinator__pb2.GetJobStatusRequest.FromString,
                     response_serializer=mapreduce_dot_v1_dot_coordinator__pb2.GetJobStatusResponse.SerializeToString,
+            ),
+            'CancelJob': grpc.unary_unary_rpc_method_handler(
+                    servicer.CancelJob,
+                    request_deserializer=mapreduce_dot_v1_dot_coordinator__pb2.CancelJobRequest.FromString,
+                    response_serializer=mapreduce_dot_v1_dot_coordinator__pb2.CancelJobResponse.SerializeToString,
+            ),
+            'ListJobs': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListJobs,
+                    request_deserializer=mapreduce_dot_v1_dot_coordinator__pb2.ListJobsRequest.FromString,
+                    response_serializer=mapreduce_dot_v1_dot_coordinator__pb2.ListJobsResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -315,6 +353,60 @@ class CoordinatorService:
             '/mapreduce.v1.CoordinatorService/GetJobStatus',
             mapreduce_dot_v1_dot_coordinator__pb2.GetJobStatusRequest.SerializeToString,
             mapreduce_dot_v1_dot_coordinator__pb2.GetJobStatusResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CancelJob(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/mapreduce.v1.CoordinatorService/CancelJob',
+            mapreduce_dot_v1_dot_coordinator__pb2.CancelJobRequest.SerializeToString,
+            mapreduce_dot_v1_dot_coordinator__pb2.CancelJobResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ListJobs(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/mapreduce.v1.CoordinatorService/ListJobs',
+            mapreduce_dot_v1_dot_coordinator__pb2.ListJobsRequest.SerializeToString,
+            mapreduce_dot_v1_dot_coordinator__pb2.ListJobsResponse.FromString,
             options,
             channel_credentials,
             insecure,

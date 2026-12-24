@@ -96,7 +96,7 @@ class Counters(_message.Message):
     def __init__(self, values: _Optional[_Mapping[str, int]] = ...) -> None: ...
 
 class JobSpec(_message.Message):
-    __slots__ = ("program", "inputs", "output", "split_size_bytes", "num_reduce_tasks", "input_format", "output_format", "partitioner", "use_combiner", "params", "max_skipped_records", "intermediate_codec", "output_codec", "program_source", "num_map_tasks")
+    __slots__ = ("program", "inputs", "output", "split_size_bytes", "num_reduce_tasks", "input_format", "output_format", "partitioner", "use_combiner", "params", "max_skipped_records", "intermediate_codec", "output_codec", "program_source", "num_map_tasks", "shuffle")
     class ParamsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -119,6 +119,7 @@ class JobSpec(_message.Message):
     OUTPUT_CODEC_FIELD_NUMBER: _ClassVar[int]
     PROGRAM_SOURCE_FIELD_NUMBER: _ClassVar[int]
     NUM_MAP_TASKS_FIELD_NUMBER: _ClassVar[int]
+    SHUFFLE_FIELD_NUMBER: _ClassVar[int]
     program: str
     inputs: _containers.RepeatedScalarFieldContainer[str]
     output: str
@@ -134,16 +135,31 @@ class JobSpec(_message.Message):
     output_codec: str
     program_source: str
     num_map_tasks: int
-    def __init__(self, program: _Optional[str] = ..., inputs: _Optional[_Iterable[str]] = ..., output: _Optional[str] = ..., split_size_bytes: _Optional[int] = ..., num_reduce_tasks: _Optional[int] = ..., input_format: _Optional[str] = ..., output_format: _Optional[str] = ..., partitioner: _Optional[str] = ..., use_combiner: _Optional[bool] = ..., params: _Optional[_Mapping[str, str]] = ..., max_skipped_records: _Optional[int] = ..., intermediate_codec: _Optional[str] = ..., output_codec: _Optional[str] = ..., program_source: _Optional[str] = ..., num_map_tasks: _Optional[int] = ...) -> None: ...
+    shuffle: str
+    def __init__(self, program: _Optional[str] = ..., inputs: _Optional[_Iterable[str]] = ..., output: _Optional[str] = ..., split_size_bytes: _Optional[int] = ..., num_reduce_tasks: _Optional[int] = ..., input_format: _Optional[str] = ..., output_format: _Optional[str] = ..., partitioner: _Optional[str] = ..., use_combiner: _Optional[bool] = ..., params: _Optional[_Mapping[str, str]] = ..., max_skipped_records: _Optional[int] = ..., intermediate_codec: _Optional[str] = ..., output_codec: _Optional[str] = ..., program_source: _Optional[str] = ..., num_map_tasks: _Optional[int] = ..., shuffle: _Optional[str] = ...) -> None: ...
 
 class WorkerInfo(_message.Message):
-    __slots__ = ("shuffle_address", "host", "zone", "slots")
+    __slots__ = ("shuffle_address", "host", "zone", "slots", "capabilities")
     SHUFFLE_ADDRESS_FIELD_NUMBER: _ClassVar[int]
     HOST_FIELD_NUMBER: _ClassVar[int]
     ZONE_FIELD_NUMBER: _ClassVar[int]
     SLOTS_FIELD_NUMBER: _ClassVar[int]
+    CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
     shuffle_address: str
     host: str
     zone: str
     slots: int
-    def __init__(self, shuffle_address: _Optional[str] = ..., host: _Optional[str] = ..., zone: _Optional[str] = ..., slots: _Optional[int] = ...) -> None: ...
+    capabilities: WorkerCapabilities
+    def __init__(self, shuffle_address: _Optional[str] = ..., host: _Optional[str] = ..., zone: _Optional[str] = ..., slots: _Optional[int] = ..., capabilities: _Optional[_Union[WorkerCapabilities, _Mapping]] = ...) -> None: ...
+
+class WorkerCapabilities(_message.Message):
+    __slots__ = ("programs", "job_file_languages", "codecs", "storage_schemes")
+    PROGRAMS_FIELD_NUMBER: _ClassVar[int]
+    JOB_FILE_LANGUAGES_FIELD_NUMBER: _ClassVar[int]
+    CODECS_FIELD_NUMBER: _ClassVar[int]
+    STORAGE_SCHEMES_FIELD_NUMBER: _ClassVar[int]
+    programs: _containers.RepeatedScalarFieldContainer[str]
+    job_file_languages: _containers.RepeatedScalarFieldContainer[str]
+    codecs: _containers.RepeatedScalarFieldContainer[str]
+    storage_schemes: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, programs: _Optional[_Iterable[str]] = ..., job_file_languages: _Optional[_Iterable[str]] = ..., codecs: _Optional[_Iterable[str]] = ..., storage_schemes: _Optional[_Iterable[str]] = ...) -> None: ...
