@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -85,7 +87,7 @@ func TestTooManyCountersCommitNothing(t *testing.T) {
 		ctx.Count(strconv.Itoa(i)+"-word", 1)
 	}`,
 		"just too many": `
-	ctx.Count(strings.Repeat("x", 3999960)+strconv.Itoa(1), 1)`,
+	ctx.Count(strings.Repeat("x", ` + strconv.Itoa(maxReport-40) + `)+strconv.Itoa(1), 1)`,
 	} {
 		t.Run(name, func(t *testing.T) { tooManyCounters(t, count) })
 	}
@@ -148,6 +150,17 @@ var _ = strings.Repeat
 	left, err := filepath.Glob(filepath.Join(out, "*"))
 	if err != nil || len(left) != 1 || filepath.Base(left[0]) != task.TempDir {
 		t.Errorf("left %v, %v; want only %s", left, err, task.TempDir)
+	}
+	for _, root := range []string{w.workDir, out} { // where a map task may have put its output
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				t.Errorf("left %s", path)
+			}
+			return err
+		})
+		if err != nil {
+			t.Error(err)
+		}
 	}
 }
 

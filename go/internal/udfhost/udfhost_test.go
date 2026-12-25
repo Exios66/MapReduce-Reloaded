@@ -431,14 +431,8 @@ func TestWhatOneRecordMaySend(t *testing.T) {
 	if _, err := run(fmt.Sprintf(`out.Emit(key, make([]byte, %d))`, testPair)); !errors.As(err, &f) || f.Record != nil || !strings.Contains(f.Message, "the most is 1048576") {
 		t.Errorf("a big pair: %v", err)
 	}
-	for code, want := range map[string]string{
-		fmt.Sprintf(`panic(strings.Repeat("x", %d))`, big): "panic: xxx",
-	} {
-		_, err := run(code)
-		var f *Failure
-		if !errors.As(err, &f) || f.Record == nil || !strings.Contains(f.Message, want) || len(f.Message) > maxFailure {
-			t.Errorf("%s: %.200v", code, err)
-		}
+	if _, err := run(fmt.Sprintf(`panic(strings.Repeat("x", %d))`, big)); !errors.As(err, &f) || f.Record == nil || !strings.Contains(f.Message, "panic: xxx") || len(f.Message) > maxFailure {
+		t.Errorf("a big panic: %.200v", err)
 	}
 }
 
@@ -456,6 +450,15 @@ func TestAReplyHasALimit(t *testing.T) {
 	h.Close()
 	if d := time.Since(began); err == nil || !strings.Contains(err.Error(), "a message of 2130706432 bytes") || d > 4*time.Second {
 		t.Errorf("got %v after %v", err, d)
+	}
+}
+
+func TestCounterNamesThatAreNotUTF8(t *testing.T) {
+	tc := newTestContext()
+	h := mustOpen(t, tc, &pb.JobSpec{ProgramSource: inMap(`ctx.Count("caf\xe9", 2)`)})
+	emit, _ := collect()
+	if err := h.Call(Map, recs("0="), nil, emit); err != nil || tc.counts["caf\uFFFD"] != 2 {
+		t.Errorf("got %v, %v", tc.counts, err)
 	}
 }
 

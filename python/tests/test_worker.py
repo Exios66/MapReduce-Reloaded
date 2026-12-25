@@ -619,7 +619,7 @@ def test_too_many_counters_fail_the_task(scripted, tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "names",
     # Far too many; and so few too many that only the whole report is too big.
-    [[f"{i}-word" for i in range(400_000)], ["x" * 3_999_960]],
+    [[f"{i}-word" for i in range(400_000)], ["x" * (worker_module.MAX_REPORT - 40)]],
     ids=["many", "just too many"],
 )
 def test_too_many_counters_commit_nothing(scripted, monkeypatch, tmp_path, kind, names):
@@ -654,6 +654,25 @@ def test_too_many_counters_commit_nothing(scripted, monkeypatch, tmp_path, kind,
     (report,) = scripted(Scripted(m)).reported
     assert "counters" in report.failure.message
     assert os.listdir(out) == [task.TEMP_DIR]
+    # Neither where a map task's output goes nor where a stored one would.
+    assert not [f for d in (tmp_path / "work", out) for f in d.rglob("*") if f.is_file()]
+
+
+def test_counter_names_that_are_not_text(scripted, monkeypatch, tmp_path):
+    """They do not fail the task."""
+
+    @mapper
+    def counts(ctx, key, value):
+        ctx.count("caf\udce9", 2)
+        yield value, b""
+
+    monkeypatch.setattr(examples, "programs", lambda: {"counts": Program(counts, wc_sum)})
+    path = tmp_path / "in"
+    path.write_text("a")
+    m = map_task(program="counts")
+    m.map_task.split.uri = f"file://{path}"
+    (report,) = scripted(Scripted(m)).reported
+    assert report.success.counters.values["caf\\udce9"] == 2
 
 
 def test_report_for_an_unknown_job_is_dropped(scripted):

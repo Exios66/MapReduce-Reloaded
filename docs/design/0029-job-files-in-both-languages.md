@@ -62,7 +62,10 @@ Counters, side files and log lines travel in the same messages.
   in its log keeps it waiting. It can be cancelled there, and goes on under a
   newer coordinator. But a worker from before
   [ADR 0027](0027-python-worker.md) may be given the job there, and fail
-  it for good. So let Python jobs finish, or cancel them, before going back.
+  it for good. So let Python jobs finish, or cancel them, before going back,
+  and upgrade the coordinator and the workers before submitting one: an older
+  Python cluster whose own programs include one named like the job file would
+  run that program instead.
 - A reducer in a host cannot write one record of more than 64 MiB, which one
   inside a worker can with text output. The job fails and says so. The record
   is not skipped as a bad one.

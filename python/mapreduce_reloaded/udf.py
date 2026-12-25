@@ -105,7 +105,7 @@ class _Host:
         self._side_bytes = 0
         with self._mu:
             for name, n in self._counts.items():
-                reply.counters[name] = (n + 2**63) % 2**64 - 2**63  # wraps, as Go's do
+                reply.counters[text(name)] = (n + 2**63) % 2**64 - 2**63  # wraps, as Go's do
             self._counts.clear()
         reply.MergeFrom(udf_pb2.UdfReply(**fields))
         return reply
@@ -167,7 +167,7 @@ class _Host:
         try:
             self._program = jobfile.load(job.python_source)
         except ValueError as e:
-            message = _text(f"{job.program}: {e}")
+            message = text(f"{job.program}: {e}")
             raise _Failed(udf_pb2.UdfFailure(message=message, fatal=True)) from e
         except (OSError, MemoryError) as e:
             _fail(e)
@@ -275,10 +275,10 @@ def _fail(e: BaseException, record: int | None = None) -> NoReturn:
     if isinstance(e, (OSError, MemoryError, KeyboardInterrupt)):
         record = None
     message = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
-    raise _Failed(udf_pb2.UdfFailure(message=_text(message), record=record)) from e
+    raise _Failed(udf_pb2.UdfFailure(message=text(message), record=record)) from e
 
 
-def _text(s: str) -> str:
+def text(s: str) -> str:
     """Returns s without what a protobuf string cannot hold."""
     return s.encode(errors="backslashreplace").decode()
 
@@ -344,7 +344,7 @@ class _Logs(logging.Handler):
         except Exception:  # a bad logging call: user code must not see it
             self.handleError(record)
             return
-        self._add(udf_pb2.UdfLog(level=level, message=_text(message)))
+        self._add(udf_pb2.UdfLog(level=level, message=text(message)))
 
 
 def main() -> int:

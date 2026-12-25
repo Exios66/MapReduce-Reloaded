@@ -348,7 +348,7 @@ func (s *server) Count(name string, delta int64) {
 	if s.pending.Counters == nil {
 		s.pending.Counters = map[string]int64{}
 	}
-	s.pending.Counters[name] += delta
+	s.pending.Counters[strings.ToValidUTF8(name, "\uFFFD")] += delta
 }
 
 func (s *server) log(level, message string) {

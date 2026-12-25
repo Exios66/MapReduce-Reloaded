@@ -527,6 +527,8 @@ cut a release.
 
 ### Fixed
 
+- Python worker: a counter whose name is not valid Unicode no longer fails the
+  task. The name is reported with the bad characters escaped (#381).
 - Workers: a task whose error message or counter name is not valid UTF-8 is
   reported like any other, and one whose error or counters are over gRPC's 4 MiB
   fails before it writes any output. Before, the worker could register again for

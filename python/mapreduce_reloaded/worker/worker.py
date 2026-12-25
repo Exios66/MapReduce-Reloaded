@@ -19,7 +19,7 @@ from typing import BinaryIO
 
 import grpc
 
-from mapreduce_reloaded import examples, task, udfhost, wire
+from mapreduce_reloaded import examples, task, udf, udfhost, wire
 from mapreduce_reloaded.api import Pair, Program
 from mapreduce_reloaded.formats import kv
 from mapreduce_reloaded.gen.mapreduce.v1 import (
@@ -42,7 +42,7 @@ DEFAULT_WAIT = 1.0
 
 # gRPC refuses a report over 4 MiB, and user code may put its data in one: the
 # most bytes of a report, and characters of an error in it.
-MAX_REPORT = 4_000_000
+MAX_REPORT = 4 << 20
 MAX_MESSAGE = 10_000
 
 # What a fetch that fails for good says of the worker that holds the output:
@@ -258,7 +258,7 @@ class Worker:
         ]
 
         def success(counts: dict[str, int]) -> coordinator_pb2.TaskSuccess:
-            return coordinator_pb2.TaskSuccess(outputs=outputs, counters={"values": counts})
+            return coordinator_pb2.TaskSuccess(outputs=outputs, counters=_counters(counts))
 
         sizes, counts = task.run_map(
             spec,
@@ -301,7 +301,7 @@ class Worker:
                 progress(read / total)
 
         def success(counts: dict[str, int]) -> coordinator_pb2.TaskSuccess:
-            return coordinator_pb2.TaskSuccess(counters={"values": counts})
+            return coordinator_pb2.TaskSuccess(counters=_counters(counts))
 
         with ExitStack() as stack:
             job = m.attempt.task.job_id
@@ -527,6 +527,11 @@ class _Session:
                 self._worker.prune(list(resp.active_jobs.job_ids), sent)
 
 
+def _counters(counts: dict[str, int]) -> types_pb2.Counters:
+    # A user's name for one may hold what UTF-8 cannot.
+    return types_pb2.Counters(values={udf.text(name): n for name, n in counts.items()})
+
+
 def failure(e: BaseException) -> coordinator_pb2.TaskFailure:
     """Returns the report of an attempt that failed with e: which record
     crashed the user's code, which map output was lost, or that no attempt of
@@ -534,7 +539,7 @@ def failure(e: BaseException) -> coordinator_pb2.TaskFailure:
     message = _describe(e) if not isinstance(e, (task.CrashError, LostOutput, Fatal)) else str(e)
     # A path or a user's message may hold what UTF-8 cannot.
     f = coordinator_pb2.TaskFailure(
-        message=message[:MAX_MESSAGE].encode(errors="backslashreplace").decode(),
+        message=udf.text(message[:MAX_MESSAGE]),
         fatal=isinstance(e, Fatal) or isinstance(e, udfhost.UserError) and e.fatal,
     )
     if isinstance(e, task.CrashError):

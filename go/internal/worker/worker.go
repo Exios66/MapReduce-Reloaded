@@ -552,8 +552,8 @@ func (w *Worker) report(id *pb.TaskAttemptId, log *slog.Logger, outputs []*pb.Pa
 
 // gRPC refuses a report over 4 MiB, and user code may put its data in one.
 const (
-	maxReport  = 4_000_000 // bytes of a whole report
-	maxMessage = 10_000    // bytes of a failure's message
+	maxReport  = 4 << 20 // bytes of a whole report
+	maxMessage = 10_000  // bytes of a failure's message
 )
 
 // success builds the report of an attempt that returned outputs and counts.

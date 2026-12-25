@@ -169,6 +169,14 @@ program = Program(m, r)
 )
 
 
+def test_counter_names_that_are_not_text():
+    source = WORDS.replace("(ctx, k, v):", "(ctx, k, v):\n    ctx.count('\\udce9')", 1)
+    rec = records(keys=[b"0"], values=[b"x"], last=True)
+    got, status = host(start(source), call(MAP), rec)
+    assert status == 0, got[-1]
+    assert got[-1].counters["\\udce9"] == 1
+
+
 def test_context(capfd):
     got, status = host(
         start(CONTEXT, params={"p": "q"}),
