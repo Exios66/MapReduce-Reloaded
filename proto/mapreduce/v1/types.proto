@@ -173,8 +173,8 @@ message WorkerInfo {
   string zone = 3;
   // Number of tasks the worker can run at the same time.
   uint32 slots = 4;
-  // What the worker can run (ADR 0027). Unset means every job, as for the
-  // workers that predate the field.
+  // What the worker can run (ADR 0027). Unset, as for the workers that
+  // predate the field, means every job but those with a Python job file.
   WorkerCapabilities capabilities = 5;
 }
 

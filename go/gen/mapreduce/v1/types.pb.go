@@ -746,8 +746,8 @@ type WorkerInfo struct {
 	Zone string `protobuf:"bytes,3,opt,name=zone,proto3" json:"zone,omitempty"`
 	// Number of tasks the worker can run at the same time.
 	Slots uint32 `protobuf:"varint,4,opt,name=slots,proto3" json:"slots,omitempty"`
-	// What the worker can run (ADR 0027). Unset means every job, as for the
-	// workers that predate the field.
+	// What the worker can run (ADR 0027). Unset, as for the workers that
+	// predate the field, means every job but those with a Python job file.
 	Capabilities  *WorkerCapabilities `protobuf:"bytes,5,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

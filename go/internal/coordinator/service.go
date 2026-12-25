@@ -76,12 +76,13 @@ func (s *Server) ListJobs(context.Context, *pb.ListJobsRequest) (*pb.ListJobsRes
 
 // missing names the first thing job needs that a worker with capabilities c
 // lacks, or returns "" if the worker can run it. A worker that sends no
-// capabilities can run every job (ADR 0027).
+// capabilities is older than they are. It can run every job (ADR 0027) but
+// one whose job file is not in Go, which it would take for Go (ADR 0029).
 func missing(c *pb.WorkerCapabilities, job *pb.JobSpec) string {
-	if c == nil {
+	language := cmp.Or(job.GetProgramLanguage(), wire.LanguageGo)
+	if c == nil && (job.GetProgramSource() == "" || language == wire.LanguageGo) {
 		return ""
 	}
-	language := cmp.Or(job.GetProgramLanguage(), wire.LanguageGo)
 	if job.GetProgramSource() != "" && !slices.Contains(c.GetJobFileLanguages(), language) {
 		return language + " job files"
 	}
