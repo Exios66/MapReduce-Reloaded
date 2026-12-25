@@ -11,6 +11,14 @@ example programs (those live in `go/examples/`).
   Its output is the compiled-in `wordcount` program's, byte for byte. The
   quick start in the [README](../README.md#quick-start) and the
   [demo](../docs/demo.md) both use it.
+- [`wordcount.py`](wordcount.py): the same job as a Python file, with the same
+  output. It needs workers that run Python job files (ADR 0029,
+  [`python-udf.yaml`](../deploy/compose/python-udf.yaml)).
+- [`invertedindex.go`](invertedindex.go), [`distsort.go`](distsort.go): two more
+  of the example programs as job files, which `make py-e2e` runs on every mix
+  of workers. The Python ones are
+  `python/mapreduce_reloaded/examples/invertedindex.py` and `distsort.py`,
+  which are job files as they are.
 - [`demo.ipynb`](demo.ipynb): the demo walkthrough from the runbook (§5),
   cell by cell ([`docs/runbook.md`](../docs/runbook.md)). It needs the
   running cluster (`make cluster-up mr`), the example data (`make

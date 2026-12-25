@@ -10,8 +10,7 @@ accepts. It exists to check that the contract in
 ([ADR 0001](../design/0001-languages-and-shared-contract.md)).
 
 Its workers can be Go ones, [Python ones](26-python-worker.md) or both
-([interoperability](../interop.md)). There is no Python host for user
-functions on Go workers (#38).
+([interoperability](../interop.md)).
 
 ## What is shared with the Go coordinator
 
@@ -80,9 +79,6 @@ is refused, as in Go.
   file, is accepted if its spec is valid. `wire.py` cannot load a job file,
   so one that does not compile fails its first attempt on the worker, and
   with it the job (#198).
-- **Serve Python programs.** A program written with the Python `@mapper` and
-  `@reducer` decorators runs in Python's local mode only: no worker of either
-  kind can load it (#38).
 - **Find where data lives.** `config()` in `__main__.py` sets no `locate`
   function, so there is no locality source, as in the Compose cluster
   ([explainer 23](23-locality.md)).

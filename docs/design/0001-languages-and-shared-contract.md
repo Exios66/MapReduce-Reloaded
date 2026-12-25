@@ -51,5 +51,6 @@ run on a laptop (Docker Compose) or a cluster (Kubernetes).
   Go workers running Python map/reduce functions. Python has the API, the
   file format and local mode, a coordinator server (#36) and a worker (#37,
   [ADR 0027](0027-python-worker.md)); `make py-e2e` runs the mixes
-  ([interoperability](../interop.md)). A host for Python functions on Go
-  workers remains stretch work (#38).
+  ([interoperability](../interop.md)). Go workers run
+  Python job files in a host process (#38,
+  [ADR 0029](0029-job-files-in-both-languages.md)).

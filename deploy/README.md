@@ -8,7 +8,8 @@ and volumes, and the reasons, written for a reader new to Docker.
 | Path | Contents |
 | --- | --- |
 | [`docker/Dockerfile`](docker/Dockerfile) | A multi-stage build of one small, static, distroless image with the `coordinator`, `worker` and `mr` binaries |
-| [`docker/python-worker.Dockerfile`](docker/python-worker.Dockerfile), [`compose/python-workers.yaml`](compose/python-workers.yaml) | The Python worker's image, and an override that runs two Go and two Python workers ([ADR 0027](../docs/design/0027-python-worker.md)) |
+| [`docker/python-worker.Dockerfile`](docker/python-worker.Dockerfile), [`compose/python-workers.yaml`](compose/python-workers.yaml) | An image with Python and both languages' workers, and an override that runs two Go and two Python workers ([ADR 0027](../docs/design/0027-python-worker.md)) |
+| [`compose/python-udf.yaml`](compose/python-udf.yaml) | An override that runs the four Go workers in that image, so that they run Python job files ([ADR 0029](../docs/design/0029-job-files-in-both-languages.md)) |
 | [`compose/compose.yaml`](compose/compose.yaml) | The Compose project `mapreduce`; [`compose/README.md`](compose/README.md) says what each file in `compose/` is for |
 | [`compose/backups-off.yaml`](compose/backups-off.yaml), [`compose/speculation-late.yaml`](compose/speculation-late.yaml) | Overrides of the coordinator's backup policy for the experiments in [`bench/experiments.sh`](../bench/experiments.sh): no backups (E2, E7), and LATE (E7, [ADR 0019](../docs/design/0019-late-speculation.md)) |
 | [`compose/soak.yaml`](compose/soak.yaml) | An override for `make soak`: each worker limited to 256 MB, to check that a job larger than that spills to disk and is not killed (#160) |
@@ -57,7 +58,7 @@ Python's development dependencies include PyYAML for these checks. To run
 just the deployment checks, use `cd python && python3 -m pytest -q -rs
 tests/test_deploy.py`. When Docker Compose is installed, the tests also run
 `docker compose config` for the default, `s3`, `monitoring`, `tools` and all
-profiles together, plus the backups-off, speculation-late and python-workers overrides. These commands do not
+profiles together, plus the backups-off, speculation-late, soak, python-workers and python-udf overrides. These commands do not
 start containers or require a Docker daemon. When `promtool` is installed,
 its `check config` validates the Prometheus configuration too. Missing
 external tools produce explicit pytest skips; the static contract checks

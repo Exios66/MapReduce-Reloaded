@@ -15,10 +15,20 @@ cut a release.
 
 ### Added
 
+- Job files: a job can be one Python file, `mr submit my_job.py OUT IN`, as well
+  as one Go file. Go workers started with `-python PATH` run Python files and
+  Python workers started with `-mr PATH` run Go ones, in a process beside the
+  worker, with the same output, counters and bad-record skipping.
+  `examples/wordcount.py` is one, and `mr run -local` takes them too (ADR 0029)
+  (#381).
+- Deploy: `deploy/compose/python-udf.yaml` runs the four Go workers in an image
+  with Python, so that they run Python job files (#381).
+- Tests: `make py-e2e` runs job files in both languages on every mix of
+  coordinators and workers (`docs/interop.md`) (#381).
 - Python worker: `python -m mapreduce_reloaded.worker` runs map and reduce
   tasks for either coordinator, with the flags, metrics and file layout of the
   Go worker. It runs the example programs over local files, one task at a time;
-  Go job files and `s3://` files still need Go workers (ADR 0027,
+  `s3://` files still need Go workers (ADR 0027,
   `docs/explainers/26-python-worker.md`) (#379).
 - Coordinators: a worker says which programs, job files, codecs and storage it
   can use, and gets only tasks it can run. A job that no worker can run waits,

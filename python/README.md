@@ -62,12 +62,13 @@ the flags of `go/cmd/worker`:
 ```sh
 python -m mapreduce_reloaded.worker [-coordinator localhost:7070]
     [-listen :7071] [-advertise host:7071] [-work-dir dir]
-    [-http :8081] [-min-free-mib n]
+    [-http :8081] [-min-free-mib n] [-mr path]
     [-log-format text|json] [-log-level debug|info|warn|error]
 ```
 
-It runs the example programs over local files, one task at a time, so start
-one for each core. Go job files and `s3://` files need Go workers; the
+It runs the example programs and Python job files over local files, one task
+at a time, so start one for each core. With `-mr`, the path of the Go `mr`
+command, it runs Go job files too. `s3://` files need Go workers; the
 coordinator sends those jobs to them
 ([explainer](../docs/explainers/26-python-worker.md)).
 
@@ -82,6 +83,7 @@ coordinator sends those jobs to them
 | `coordinator/` | The coordinator, ported from `go/internal/coordinator` and `go/cmd/coordinator` (#36): task table, worker registry, gRPC service, recovery from its write-ahead log, the status page and `/metrics` (`statusweb.py`), and the entry point (`__main__.py`) |
 | `worker/` | The worker, ported from `go/internal/worker`, `go/internal/shuffle` and `go/cmd/worker` (#37): the task loop, the shuffle's server and client, the work directory, `/metrics`, and the entry point (`__main__.py`) |
 | `wire.py`, `net.py`, `logs.py`, `promtext.py` | What the coordinator and the worker share: message conversion and job validation, addresses and the HTTP server, logs, the metrics format |
+| `jobfile.py`, `udf.py`, `udfhost.py` | Python job files; the process that runs them for Go workers; and the one that runs Go job files for the Python worker (ADR 0029) |
 | `wal.py` | The write-ahead log, in the same file format as `go/internal/wal` |
 | `formats/` | The text format and the MRKV reader and writer |
 | `partition/` | The partition hash, checked against shared test vectors |

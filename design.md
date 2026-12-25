@@ -57,7 +57,7 @@ bin/mr cat /data/out/wc | head                    # read the output
 | --- | --- |
 | where inputs are in shared storage | trailing arguments: paths or globs under `/data` (or `s3://…`) |
 | where outputs go in shared storage | the output directory, e.g. `/data/out/wc` |
-| a file with map and reduce functions | a `.go` job file, read on the client and sent with the job ([ADR 0015](docs/design/0015-user-job-files.md)) |
+| a file with map and reduce functions | a `.go` or `.py` job file, read on the client and sent with the job ([ADR 0015](docs/design/0015-user-job-files.md), [ADR 0029](docs/design/0029-job-files-in-both-languages.md)) |
 | the number of map tasks | `-m M`, exact: the input is cut into M splits, shared among the files by size, at least one each |
 | the number of reduce tasks | `-r R` |
 
@@ -83,8 +83,8 @@ The README's [quick start](README.md#quick-start) runs these commands, and
 
 Go 1.26 for the coordinator, the workers and the client: goroutines suit a
 server that holds many streams open, gRPC support is first-class, and a
-static binary makes a small distroless image. Job files are Go too, so users
-write the same API the built-in programs use.
+static binary makes a small distroless image. Job files are Go, so users
+write the same API the built-in programs use, or Python.
 
 Python 3.11+ is a second, reference implementation of the API, the file
 format, the partition hash and local mode, with a coordinator server and a
@@ -653,7 +653,7 @@ no reducer is told about them.
 
 - [Paper mapping](docs/paper-mapping.md): each paper feature, its code and the
   test that proves it.
-- [Design records](docs/design/): ADRs 0001 to 0028 (there is no 0023), one
+- [Design records](docs/design/): ADRs 0001 to 0029 (there is no 0023), one
   per decision that shaped the code.
 - [Explainers](docs/explainers/): one plain-language page per feature, from the
   RPC contract (03) to the Python worker (26).

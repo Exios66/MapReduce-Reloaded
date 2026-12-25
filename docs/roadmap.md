@@ -97,8 +97,8 @@ week-by-week schedule and a plain-language walkthrough, is in
   - #57 and #58: benchmarks and the paper's §5 experiments;
   - #60: the final report.
 - **Stretch** (issues kept open with a `[stretch]` prefix):
-  - #35, #37 and #39: the Python worker and the mixed clusters (done;
-    Python functions on Go workers, #38, are open);
+  - #35 and #37–#39: the Python worker, Python functions on Go workers and
+    the mixed clusters (done);
   - #43–#55: the remaining modern extensions, of which the durable shuffle
     (#43) and cancelling and listing jobs (part of #52) are done;
   - #59: evaluation of the extensions. LATE (#284, tracked in #45) is built; its experiment
@@ -298,7 +298,7 @@ Each phase ends in a runnable, tested state.
 - Python coordinator (done, #36).
 - Python worker (done, #37, [ADR 0027](design/0027-python-worker.md)).
 - Interop matrix: {Go, Py} coordinator × {Go, Py, mixed} workers, all byte-identical to local mode (done, #39, [interoperability](interop.md)).
-- Python UDF host for Go workers (subprocess over stdio, using the proto framing): open (#38). The matrix gains a {Go, Py} UDF dimension with it.
+- Python UDF host for Go workers (subprocess over stdio, using the proto framing), and the same for Go job files on Python workers (done, #38, [ADR 0029](design/0029-job-files-in-both-languages.md)). The matrix has a {Go, Py} job-file dimension with it.
 
 **Phase 6 — Modern extensions (Tier A → B → C)**
 

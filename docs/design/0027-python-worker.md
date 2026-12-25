@@ -67,6 +67,7 @@ panic is in Go.
 - **Letting unsuitable tasks fail and move on.** Each failure counts towards
   the job's limit, so a mixed cluster would end jobs that its Go workers can
   run.
-- **Python map and reduce functions on Go workers (#38).** Still open. It
-  needs a protocol between the two processes and an answer to which Python
-  packages a worker has; programs written in Python run in local mode.
+- **Python map and reduce functions on Go workers (#38).** They came later,
+  with Python job files ([ADR 0029](0029-job-files-in-both-languages.md)). They
+  need a protocol between the two processes and an answer to which Python
+  packages a worker has.

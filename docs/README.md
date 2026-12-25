@@ -77,6 +77,7 @@ Short ADRs: the decision, the alternatives, and what follows from it.
 | [0026](design/0026-durable-shuffle.md) | A job may keep its map output in shared storage, where it outlives its worker |
 | [0027](design/0027-python-worker.md) | A Python worker, and workers that say what they can run |
 | [0028](design/0028-cancel-and-list-jobs.md) | Clients can cancel a job and list jobs |
+| [0029](design/0029-job-files-in-both-languages.md) | Job files in Go and Python, on workers of either language |
 
 ## Explainers
 

@@ -66,9 +66,9 @@ coordinator or a worker:
 ## Consequences
 
 - Anyone who can reach the coordinator's port can run any registered
-  program, or a job file (ADR 0015), on the workers. A job file is
-  interpreted with the whole standard library, `os` and `net` included, and
-  ADR 0015 says the interpreter is not a sandbox; so that caller can read and
+  program, or a job file (ADR 0015, ADR 0029), on the workers. A job file runs
+  with the whole standard library, `os` and `net` included, and neither the Go
+  interpreter nor a Python host is a sandbox; so that caller can read and
   write whatever the worker's user can, and reach whatever the worker can.
   The shuffle port serves any job's map output to whoever asks for it.
 - This is a decision for this project's scope, not a claim that the design

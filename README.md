@@ -59,13 +59,13 @@ volumes.
 | Fault tolerance | Worker loss (tasks re-run elsewhere), coordinator crash (write-ahead log replay), backup tasks for stragglers, bad-record skipping, disk-full pause |
 | Storage | The host's shared `data/` directory, or an S3-compatible store; commit-on-object-storage |
 | Data | Text and key/value formats; zstd and Snappy for intermediate and output data |
-| Jobs | A job is one Go file the workers interpret; nothing to compile or upload |
+| Jobs | A job is one Go or Python file; nothing to compile or upload |
 | Operations | Status page, Prometheus metrics, Grafana dashboard, chaos test with seeded worker kills and coordinator crashes |
-| Languages | Go cluster; Python reference implementation, with a coordinator and a worker that mix with the Go ones ([interoperability](docs/interop.md)); the same bytes for the same uncompressed job |
+| Languages | Go cluster; Python reference implementation, with a coordinator and a worker that mix with the Go ones and run the same job files ([interoperability](docs/interop.md)); the same bytes for the same uncompressed job |
 
 Phases 0–4 and 7, and the first part of Phase 6 (#41, #42, #43 and LATE speculation, #284), are done. In Phase 5, Python has a
-coordinator and a worker, tested in every mix with the Go ones
-(`make py-e2e`); Python functions on Go workers (#38) are a stretch goal. See the [roadmap](docs/roadmap.md)
+coordinator and a worker, tested in every mix with the Go ones and with job
+files in both languages (`make py-e2e`). See the [roadmap](docs/roadmap.md)
 and the [final report](docs/report.md).
 
 ## Results
@@ -192,8 +192,8 @@ is logged before the reply, so a restarted coordinator resumes the job.
 ## The `mr` command
 
 ```text
-mr run -local [job flags] <program | job.go> <output-dir> <inputs>
-mr submit [-coordinator addr] [-max-skipped N] [-shuffle worker|storage] [-wait] [job flags] <program | job.go> <output-dir> <inputs>
+mr run -local [-python path] [job flags] <program | job.go | job.py> <output-dir> <inputs>
+mr submit [-coordinator addr] [-max-skipped N] [-shuffle worker|storage] [-wait] [job flags] <program | job.go | job.py> <output-dir> <inputs>
 mr status [-coordinator addr] <job-id>
 mr cancel [-coordinator addr] <job-id>
 mr list [-coordinator addr]
@@ -207,6 +207,8 @@ mr cat </data/output-dir>
 | `-r R` | Number of reduce tasks and output files. Default: 2 per worker |
 | `-wait` | Wait for the job and print its status and counters |
 | `-shuffle storage` | Keep map output with the job's output instead of on the worker that made it, so a lost worker costs no finished map task ([ADR 0026](docs/design/0026-durable-shuffle.md)). Default: `worker` |
+| `-udf go\|python` | The job file's language, if its name does not end in `.go` or `.py` |
+| `-python PATH` | The Python that `mr run -local` runs a Python job file with. Default: `python3` |
 | `-combiner=false` | Do not run the job's `Combine` |
 | `-param name=value` | A parameter for the job's code; repeatable |
 
@@ -218,8 +220,14 @@ object store. `-input-format text|kv`, `-output-format text|kv` and
 `-intermediate-codec`/`-output-codec none|zstd|snappy` choose formats and
 compression. `mr upload` and `mr cat` resolve `/data/...` to `$MR_DATA_DIR`
 (default `./data`). A job file is one Go file, `package job`, with `Map` and
-`Reduce` functions; only the standard library and `mapreduce/api` can be
-imported. [`examples/wordcount.go`](examples/wordcount.go) is a complete one.
+`Reduce` functions, which can import only the standard library and
+`mapreduce/api`; or one Python file that defines a `Program` named `program`.
+[`examples/wordcount.go`](examples/wordcount.go) and
+[`examples/wordcount.py`](examples/wordcount.py) are complete ones. Python
+files need workers that have Python: under Compose, add
+[`python-udf.yaml`](deploy/compose/python-udf.yaml) or
+[`python-workers.yaml`](deploy/compose/python-workers.yaml)
+([interoperability](docs/interop.md)).
 
 ## Example programs
 
