@@ -64,6 +64,13 @@ func TestReportCanBeSent(t *testing.T) {
 			t.Errorf("%d bytes, %v", len(b), err)
 		}
 	}
+	counts := map[string]int64{}
+	for i := range 400_000 { // as user code that counts each word it sees
+		counts[fmt.Sprint("word-", i)] = 1
+	}
+	if got := w.report(nil, log, nil, counts, nil); !strings.Contains(got.GetFailure().GetMessage(), "counters") {
+		t.Errorf("a report of %d bytes is not a failure that names the counters", proto.Size(got))
+	}
 }
 
 func TestDamagedOutputIsLost(t *testing.T) {

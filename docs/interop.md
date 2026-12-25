@@ -12,7 +12,8 @@ that, and CI's `go` job runs it.
 ## What is checked
 
 `python/tests/test_interop_e2e.py` starts real processes on localhost and
-compares each job's part files with those `mr run -local` writes.
+compares each job's part files with the expected ones in `testdata/`, which the
+tests of both local modes compare their output with too.
 
 | Dimension | Values |
 | --- | --- |

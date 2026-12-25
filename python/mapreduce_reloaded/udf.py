@@ -20,6 +20,7 @@ import struct
 import sys
 import threading
 from collections.abc import Callable, Iterator, Set
+from operator import index
 from typing import BinaryIO, NoReturn
 
 from mapreduce_reloaded import jobfile
@@ -200,7 +201,7 @@ class _Host:
                         if not 0 <= p < r:
                             why = f"the partitioner returned {p}; there are {r} partitions"
                             raise ValueError(why)
-                        out.partitions.append(int(p))  # it may be a bool
+                        out.partitions.append(index(p))  # it may be a bool, but not a fraction
                     out.add(k, v)
         except BaseException as e:
             _fail(e, n)

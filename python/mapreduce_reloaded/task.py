@@ -100,7 +100,7 @@ def run_map(
     dir: str,
     *,
     job: str | None = None,
-    skip: Iterable[int] = (),
+    skip: Sequence[int] = (),
     scope: Scope | None = None,
     progress: Callable[[float], None] | None = None,
     logger: logging.Logger | logging.LoggerAdapter | None = None,
@@ -196,7 +196,7 @@ def run_reduce(
     id: TaskID,
     sources: Sequence[Iterable[Pair]],
     *,
-    skip: Iterable[int] = (),
+    skip: Sequence[int] = (),
     scope: Scope | None = None,
     logger: logging.Logger | logging.LoggerAdapter | None = None,
 ) -> dict[str, int]:
@@ -289,7 +289,7 @@ class _Source:
 class _Attempt:
     """An attempt's context, counters and skip list."""
 
-    def __init__(self, skip: Iterable[int]):
+    def __init__(self, skip: Sequence[int]):
         self.ctx: Context
         self.counts: Counter[str] = Counter()
         self._skip = frozenset(skip)
@@ -320,7 +320,7 @@ class _Attempt:
 
 @contextmanager
 def _attempt(
-    spec: JobSpec, id: TaskID, skip: Iterable[int], logger, input: str = ""
+    spec: JobSpec, id: TaskID, skip: Sequence[int], logger, input: str = ""
 ) -> Iterator[_Attempt]:
     """Yields an attempt at id, whose side files are committed if the block
     succeeds."""

@@ -595,12 +595,24 @@ def test_other_errors_end_the_worker(scripted):
         scripted(Scripted(register=[grpc.StatusCode.PERMISSION_DENIED]))
 
 
-def test_long_counter_names_can_be_sent():
-    """User code may put its data in a counter's name, and gRPC refuses a
-    report over 4 MiB."""
-    long = "é" * worker_module.MAX_MESSAGE
-    got = worker_module.counters({long + "a" * (5 << 20): 1, long + "b": 2, "ok": 3})
-    assert got.values == {long: 3, "ok": 3}
+def test_too_many_counters_fail_the_task(scripted, tmp_path, monkeypatch):
+    """User code may count each word it sees, and gRPC refuses a report over
+    4 MiB: the job must fail with the reason, and not run for ever."""
+
+    @mapper
+    def counts(ctx, key, value):
+        for i in range(400_000):
+            ctx.count(f"word-{i}")
+        yield value, b""
+
+    monkeypatch.setattr(examples, "programs", lambda: {"counts": Program(counts, wc_sum)})
+    path = tmp_path / "in"
+    path.write_text("a")
+    m = map_task(program="counts")
+    m.map_task.split.uri = f"file://{path}"
+    got = scripted(Scripted(m))
+    assert got.registered == 1
+    assert "counters" in got.reported[0].failure.message
 
 
 def test_report_for_an_unknown_job_is_dropped(scripted):

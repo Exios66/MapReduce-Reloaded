@@ -540,18 +540,23 @@ func (w *Worker) report(id *pb.TaskAttemptId, log *slog.Logger, outputs []*pb.Pa
 	} else {
 		values := make(map[string]int64, len(counts))
 		for name, n := range counts {
-			values[sendable(name)] += n
+			values[strings.ToValidUTF8(name, "\uFFFD")] += n
 		}
 		req.Outcome = &pb.ReportTaskRequest_Success{Success: &pb.TaskSuccess{
 			Outputs: outputs, Counters: &pb.Counters{Values: values},
 		}}
+		if n := proto.Size(req); n > maxReport {
+			return w.report(id, log, nil, nil, fmt.Errorf("the task's report is %d bytes, over %d: it has %d counters", n, maxReport, len(values)))
+		}
 	}
 	return req
 }
 
-// maxMessage bounds a failure's message, in bytes: user code may put its data
-// in one, and gRPC refuses a report over 4 MiB.
-const maxMessage = 10_000
+// gRPC refuses a report over 4 MiB, and user code may put its data in one.
+const (
+	maxReport  = 4_000_000 // bytes of a whole report
+	maxMessage = 10_000    // bytes of a failure's message
+)
 
 // sendable returns s as gRPC takes it: at most maxMessage bytes, and UTF-8.
 func sendable(s string) string {

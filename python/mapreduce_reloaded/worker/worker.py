@@ -40,8 +40,9 @@ _log = logging.getLogger("mapreduce_reloaded.worker")
 # understands, and before registering again, in seconds.
 DEFAULT_WAIT = 1.0
 
-# The most characters of an error, or of a counter's name, that a report carries:
-# user code may put a whole record in one.
+# gRPC refuses a report over 4 MiB, and user code may put its data in one: the
+# most bytes of a report, and characters of an error in it.
+MAX_REPORT = 4_000_000
 MAX_MESSAGE = 10_000
 
 # What a fetch that fails for good says of the worker that holds the output:
@@ -259,7 +260,7 @@ class Worker:
             )
             for r, size in enumerate(sizes)
         ]
-        success = coordinator_pb2.TaskSuccess(outputs=outputs, counters=counters(counts))
+        success = coordinator_pb2.TaskSuccess(outputs=outputs, counters={"values": counts})
         self.stats.add("map_output_bytes", sum(sizes))
         # Not below 0: a user program may count on a framework name too.
         self.stats.add("map_input_bytes", max(0, counts[task.MAP_INPUT_BYTES]))
@@ -289,7 +290,7 @@ class Worker:
             counts = task.run_reduce(
                 spec, id, sources, skip=m.skip_records, scope=scope, logger=log
             )
-        success = coordinator_pb2.TaskSuccess(counters=counters(counts))
+        success = coordinator_pb2.TaskSuccess(counters={"values": counts})
         self.stats.add("reduce_output_bytes", max(0, counts.get(task.REDUCE_OUTPUT_BYTES, 0)))
         return success
 
@@ -445,6 +446,10 @@ class _Session:
         try:
             with self._worker.stats.running(kind):
                 report.success.CopyFrom(run(m, scope, log, self._current.advance))
+                if (n := report.ByteSize()) > MAX_REPORT:
+                    names = len(report.success.counters.values)
+                    why = f"over {MAX_REPORT}: it has {names} counters"
+                    raise ValueError(f"the task's report is {n} bytes, {why}")
         except BaseException as e:  # user code may raise anything, even SystemExit
             err = e
         stopped = self._current.end()
@@ -484,15 +489,6 @@ class _Session:
             self._current.stop(resp.cancel)
             if resp.HasField("active_jobs"):
                 self._worker.prune(list(resp.active_jobs.job_ids), sent)
-
-
-def counters(counts: Mapping[str, int]) -> types_pb2.Counters:
-    """Returns counts for a report, with names cut to MAX_MESSAGE characters."""
-    values: dict[str, int] = {}
-    for name, n in counts.items():
-        name = name[:MAX_MESSAGE]
-        values[name] = values.get(name, 0) + n
-    return types_pb2.Counters(values=values)
 
 
 def failure(e: BaseException) -> coordinator_pb2.TaskFailure:

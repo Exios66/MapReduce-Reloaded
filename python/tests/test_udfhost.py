@@ -343,3 +343,15 @@ def test_side_files_of_a_failed_attempt_are_removed(tmp_path):
             task.run_reduce(spec, TaskID("reduce", 0), sources)
     assert os.listdir(spec.output) == [task.TEMP_DIR]
     assert os.listdir(os.path.join(spec.output, task.TEMP_DIR)) == []
+
+
+def test_a_long_line_on_stderr_is_logged_in_parts(caplog):
+    """User code may write without ever ending a line; the worker must not
+    keep it all."""
+    caplog.set_level(logging.INFO, "mapreduce_reloaded")
+    big = "import os\nos.write(2, b'x' * 1_000_000 + b'\\nend\\n')\n"
+    with opened(big + JOB):
+        pass
+    lines = [r.getMessage() for r in caplog.records if r.getMessage()[:1] in ("x", "e")]
+    assert lines[-1] == "end" and "".join(lines[:-1]) == "x" * 1_000_000
+    assert max(map(len, lines)) <= udfhost.MAX_LINE

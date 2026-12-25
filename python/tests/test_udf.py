@@ -439,6 +439,13 @@ def test_a_partitioner_may_return_a_bool():
     assert status == 0 and list(got.partitions) == [1]
 
 
+def test_a_partitioner_may_not_return_a_fraction():
+    """As in a worker's own process, which has no such partition."""
+    own = WORDS.replace("(m, r,", "(m, r, partitioner=lambda k, r: 0.5,")
+    got, status = one(own, num_reduce_tasks=2)
+    assert status == 1 and got.failure.record == 0 and "TypeError" in got.failure.message
+
+
 def test_counts_from_many_threads_add_up(monkeypatch):
     monkeypatch.setattr(udf, "FLUSH_BYTES", 1)
     source = WORDS.replace(

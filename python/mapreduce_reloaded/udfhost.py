@@ -14,6 +14,7 @@ import threading
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
+from functools import partial
 
 from mapreduce_reloaded.api import Context, Mapper, Pair, Program, Reducer
 from mapreduce_reloaded.gen.mapreduce.v1 import types_pb2, udf_pb2
@@ -36,6 +37,9 @@ EXIT_GRACE = 5.0
 # it started may still hold open.
 LOG_GRACE = 1.0
 CHECK_TIMEOUT = 30.0
+
+# The most bytes of a line on the host's standard error that are logged as one.
+MAX_LINE = 64 << 10
 
 # How many of the host's last lines, and characters of each, an error quotes.
 TAIL_LINES, TAIL_CHARS = 20, 200
@@ -184,7 +188,7 @@ class Host:
 
     def _log_stderr(self) -> None:
         with self._p.stderr as f:
-            for line in f:
+            for line in iter(partial(f.readline, MAX_LINE), b""):
                 if text := line.decode(errors="backslashreplace").rstrip():
                     self._tail.append(text[:TAIL_CHARS])
                     self._ctx.logger.info("%s", text)
