@@ -22,22 +22,32 @@ const (
 // c, which may emit any number of records but only for that same key, so the
 // output stays sorted.
 func Func(ctx api.Context, c api.Combiner) extsort.CombineFunc {
-	return func(in extsort.Records, emit func(key, value []byte) error) error {
-		counted := &countedRecords{Records: in}
-		var out int64
-		var err error
-		for key, values := range extsort.Groups(counted) {
-			err = c.Reduce(ctx, key, values, emitFunc(func(k, v []byte) error {
+	return Counted(ctx, func(in extsort.Records, emit func(key, value []byte) error) error {
+		for key, values := range extsort.Groups(in) {
+			err := c.Reduce(ctx, key, values, emitFunc(func(k, v []byte) error {
 				if !bytes.Equal(k, key) {
 					return fmt.Errorf("combine: combiner emitted key %q while combining %q", k, key)
 				}
-				out++
 				return emit(k, v)
 			}))
 			if err != nil {
-				break
+				return err
 			}
 		}
+		return nil
+	})
+}
+
+// Counted returns a CombineFunc that does what run does, and counts the
+// records run reads and emits.
+func Counted(ctx api.Context, run extsort.CombineFunc) extsort.CombineFunc {
+	return func(in extsort.Records, emit func(key, value []byte) error) error {
+		counted := &countedRecords{Records: in}
+		var out int64
+		err := run(counted, func(k, v []byte) error {
+			out++
+			return emit(k, v)
+		})
 		ctx.Count(InputRecords, counted.n)
 		ctx.Count(OutputRecords, out)
 		return errors.Join(err, in.Err())

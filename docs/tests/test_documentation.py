@@ -174,11 +174,12 @@ def test_roadmap_status_does_not_leave_the_completed_report_outstanding(page):
         ("docs/report.md", "## Future work"),
     ],
 )
-def test_python_parity_plan_leaves_only_python_functions_as_future_work(page, heading):
-    """The coordinator (#36), the worker (#37) and the matrix (#39) are done;
-    Python functions on Go workers (#38) are not."""
+def test_python_parity_is_not_future_work(page, heading):
+    """The coordinator (#36), the worker (#37), Python functions on Go workers
+    (#38) and the matrix (#39) are done."""
     plan = prose(page).split(heading, 1)[1].split("Phase 6", 1)[0]
     assert "#38" in plan
+    assert not re.search(r"\bopen\b[^.]*#38|#38[^.]*\b(?:open|stretch)\b", plan)
     assert not re.search(r"(?:Finish the|Full) Python (?:coordinator|worker)", plan)
 
 

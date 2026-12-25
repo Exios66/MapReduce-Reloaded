@@ -12,6 +12,7 @@ import (
 
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	"github.com/exios66/mapreduce-reloaded/go/internal/storage"
+	"github.com/exios66/mapreduce-reloaded/go/internal/wire"
 )
 
 // CancelJob stops the running job (ADR 0028). The cancel is logged before
@@ -74,16 +75,23 @@ func (s *Server) ListJobs(context.Context, *pb.ListJobsRequest) (*pb.ListJobsRes
 
 // missing names the first thing job needs that a worker with capabilities c
 // lacks, or returns "" if the worker can run it. A worker that sends no
-// capabilities can run every job (ADR 0027).
+// capabilities is older than they are. It can run every job (ADR 0027) but
+// one with a Python job file, a program it does not know (ADR 0029).
 func missing(c *pb.WorkerCapabilities, job *pb.JobSpec) string {
-	if c == nil {
+	language := "" // of the job file, if it has one
+	switch {
+	case job.GetPythonSource() != "":
+		language = wire.LanguagePython
+	case job.GetProgramSource() != "":
+		language = wire.LanguageGo
+	}
+	if c == nil && language != wire.LanguagePython {
 		return ""
 	}
-	// Go is the only language job files have (ADR 0015).
-	if job.GetProgramSource() != "" && !slices.Contains(c.GetJobFileLanguages(), "go") {
-		return "go job files"
+	if language != "" && !slices.Contains(c.GetJobFileLanguages(), language) {
+		return language + " job files"
 	}
-	if job.GetProgramSource() == "" && !slices.Contains(c.GetPrograms(), job.GetProgram()) {
+	if language == "" && !slices.Contains(c.GetPrograms(), job.GetProgram()) {
 		return fmt.Sprintf("program %q", job.GetProgram())
 	}
 	for _, codec := range []string{job.GetIntermediateCodec(), job.GetOutputCodec()} {

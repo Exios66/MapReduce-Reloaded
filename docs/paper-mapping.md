@@ -6,8 +6,9 @@ the test that proves it. Rows are filled in as phases land. The Python
 column lists the reference implementation: local mode, the coordinator
 ([explainer 25](explainers/25-python-coordinator.md)) and the worker
 ([explainer 26](explainers/26-python-worker.md)), which `make py-e2e` runs
-together with the Go ones ([interoperability](interop.md)). A Python
-user-function host for Go workers is stretch work (#38). `TestPaperMapping` checks
+together with the Go ones ([interoperability](interop.md)). Either
+kind of worker runs job files in both languages, given `-python` or `-mr`
+(#38). `TestPaperMapping` checks
 that every path and test named here exists. Where we chose differently from
 the paper, the notes below the table say how.
 

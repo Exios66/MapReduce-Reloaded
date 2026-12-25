@@ -14,6 +14,7 @@ import (
 
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	mrtask "github.com/exios66/mapreduce-reloaded/go/internal/task"
+	"github.com/exios66/mapreduce-reloaded/go/internal/wire"
 )
 
 // oneLine writes a one-line input file and returns its path.
@@ -270,7 +271,8 @@ func TestLostSharedOutputFailsTheJob(t *testing.T) {
 }
 
 // The coordinator gives a worker only tasks of jobs it says it can run; a
-// worker that says nothing runs everything (ADR 0027).
+// worker that says nothing runs everything but Python job files, which are
+// newer than it is (ADR 0027, ADR 0029).
 func TestWorkerCapabilities(t *testing.T) {
 	all := &pb.WorkerCapabilities{Programs: []string{"wordcount"}, JobFileLanguages: []string{"go"}, Codecs: []string{"zstd"}, StorageSchemes: []string{"s3"}}
 	for _, tc := range []struct {
@@ -280,10 +282,14 @@ func TestWorkerCapabilities(t *testing.T) {
 		want string // what is missing
 	}{
 		{"unset", nil, &pb.JobSpec{Program: "grep", IntermediateCodec: "zstd", Output: "s3://b/o"}, ""},
+		{"unset, go job file", nil, &pb.JobSpec{Program: "x.go", ProgramSource: "package job"}, ""},
+		{"unset, other job file", nil, &pb.JobSpec{Program: "x.py", PythonSource: "x"}, wire.LanguagePython + " job files"},
 		{"everything", all, &pb.JobSpec{Program: "wordcount", IntermediateCodec: "zstd", OutputCodec: "none", Inputs: []string{"s3://b/i", "/in"}, Output: "s3://b/o"}, ""},
 		{"program", all, &pb.JobSpec{Program: "grep"}, `program "grep"`},
 		{"job file", all, &pb.JobSpec{Program: "x.go", ProgramSource: "package job"}, ""},
 		{"no job files", &pb.WorkerCapabilities{Programs: []string{"x.go"}}, &pb.JobSpec{Program: "x.go", ProgramSource: "package job"}, "go job files"},
+		{"other job file", all, &pb.JobSpec{Program: "x.py", PythonSource: "x"}, wire.LanguagePython + " job files"},
+		{"both job files", &pb.WorkerCapabilities{JobFileLanguages: []string{wire.LanguageGo, wire.LanguagePython}}, &pb.JobSpec{Program: "x.py", PythonSource: "x"}, ""},
 		{"map codec", all, &pb.JobSpec{Program: "wordcount", IntermediateCodec: "snappy"}, `codec "snappy"`},
 		{"output codec", all, &pb.JobSpec{Program: "wordcount", OutputCodec: "snappy"}, `codec "snappy"`},
 		{"input scheme", &pb.WorkerCapabilities{Programs: []string{"wordcount"}}, &pb.JobSpec{Program: "wordcount", Inputs: []string{"file:///a", "s3://b/i"}}, "s3:// storage"},

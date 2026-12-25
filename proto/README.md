@@ -10,6 +10,7 @@ generated from them and committed.
 | [`shuffle.proto`](mapreduce/v1/shuffle.proto) | `ShuffleService.FetchPartition`: a stream from the worker that holds a map task's output |
 | [`types.proto`](mapreduce/v1/types.proto) | Messages shared by both: `JobSpec`, tasks, attempts, counters, worker info |
 | [`log.proto`](mapreduce/v1/log.proto) | The records of the coordinator's write-ahead log ([ADR 0007](../docs/design/0007-write-ahead-log.md)) |
+| [`udf.proto`](mapreduce/v1/udf.proto) | What a worker and the process that runs a job file in the other language say to each other ([ADR 0029](../docs/design/0029-job-files-in-both-languages.md)) |
 
 Comments in the files cite the sections of the paper they implement.
 

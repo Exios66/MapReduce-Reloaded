@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager, suppress
 from typing import BinaryIO
 
-from mapreduce_reloaded import combine
+from mapreduce_reloaded import combine, udfhost
 from mapreduce_reloaded.api import Context, JobSpec, Pair, TaskID
 from mapreduce_reloaded.extsort import DEFAULT_BUDGET, Sorter, groups, merge
 from mapreduce_reloaded.formats import Split, input_format, kv, output_format
@@ -100,8 +100,9 @@ def run_map(
     dir: str,
     *,
     job: str | None = None,
-    skip: Iterable[int] = (),
+    skip: Sequence[int] = (),
     scope: Scope | None = None,
+    check: Callable[[dict[str, int]], None] = lambda counts: None,
     progress: Callable[[float], None] | None = None,
     logger: logging.Logger | logging.LoggerAdapter | None = None,
 ) -> tuple[list[int], dict[str, int]]:
@@ -110,10 +111,11 @@ def run_map(
     writes them to the job's TEMP_DIR instead, named by stored_map_output,
     where they outlive this machine (ADR 0026); only the sort's spills then go
     to dir. It skips the split's records numbered in skip (§4.6), and calls
-    progress after each record with the fraction of the split read, if the
-    input format can tell. Returns the size of each file and the attempt's
-    counters. Raises CrashError if user code raises on a record, and Cancelled
-    once scope is cancelled."""
+    progress after each record, or batch of them if a host maps them, with the
+    fraction of the split read, if the input format can tell. Before it commits
+    anything it passes its counters to check, which may raise. Returns the size
+    of each file and the attempt's counters. Raises CrashError if user code
+    raises on a record, and Cancelled once scope is cancelled."""
     scope = scope or Scope()
     p, codec = spec.program, kv.parse_codec(spec.intermediate_codec)
     names = []  # (written as, committed as) of each partition
@@ -129,8 +131,14 @@ def run_map(
         _attempt(spec, id, skip, logger, split.path) as a,
         _committed(names),
         ExitStack() as stack,
+        # None unless the program is a job file in another language.
+        udfhost.opened(p, a.ctx, scope) as host,
     ):
-        combine_fn = combine.func(a.ctx, p.combiner) if p.combiner is not None else None
+        combine_fn = None
+        if host is not None and host.has_combiner:
+            combine_fn = combine.hosted(a.ctx, host)
+        elif p.combiner is not None:
+            combine_fn = combine.func(a.ctx, p.combiner)
         sorters = [
             stack.enter_context(Sorter(dir, DEFAULT_BUDGET // spec.r, combine_fn))
             for _ in range(spec.r)
@@ -139,18 +147,37 @@ def run_map(
 
         def mapped(key: bytes, value: bytes) -> Iterator[tuple[int, Pair]]:
             for pair in p.mapper(a.ctx, key, value):
-                yield p.partitioner(pair[0], spec.r), pair
+                part = p.partitioner(pair[0], spec.r)
+                if not 0 <= part < spec.r:
+                    why = f"the partitioner returned {part}; there are {spec.r} partitions"
+                    raise ValueError(why)
+                yield part, pair
 
-        records = input_format(spec.input_format).read(split, lambda pos: at.__setitem__(0, pos))
-        for n, (key, value) in enumerate(records):
-            scope.check()
-            a.ctx.count(MAP_INPUT_RECORDS)
-            for part, pair in a.call(n, mapped, key, value):
-                a.ctx.count(MAP_OUTPUT_RECORDS)
-                sorters[part].add(*pair)
+        def records() -> Iterator[Pair]:
+            """Yields the split's records."""
+            read = input_format(spec.input_format).read
+            for record in read(split, lambda pos: at.__setitem__(0, pos)):
+                scope.check()
+                a.ctx.count(MAP_INPUT_RECORDS)
+                yield record
+
+        def processed() -> None:
+            """Calls progress, once every record read has been mapped."""
             if progress is not None and at[0] and size:
                 # The last line may end past the split.
                 progress(min((at[0] - split.start) / size, 1.0))
+
+        if host is not None:
+            with _hosted_crash():
+                for part, k, v in host.call(udfhost.MAP, records(), skip, processed):
+                    a.ctx.count(MAP_OUTPUT_RECORDS)
+                    sorters[part].add(k, v)
+        else:
+            for n, (key, value) in enumerate(records()):
+                for part, pair in a.call(n, mapped, key, value):
+                    a.ctx.count(MAP_OUTPUT_RECORDS)
+                    sorters[part].add(*pair)
+                processed()
 
         sizes = []
         for (tmp, _), sorter in zip(names, sorters, strict=True):
@@ -160,6 +187,9 @@ def run_map(
                     w.write(k, v)
             sizes.append(os.path.getsize(tmp))
             a.ctx.count(MAP_OUTPUT_BYTES, sizes[-1])
+        if host is not None:
+            host.close()  # now, as the attempt may be cancelled while it exits
+        check(a.counts)
         scope.check()  # a cancel during the last write commits nothing
     return sizes, dict(a.counts)
 
@@ -169,14 +199,16 @@ def run_reduce(
     id: TaskID,
     sources: Sequence[Iterable[Pair]],
     *,
-    skip: Iterable[int] = (),
+    skip: Sequence[int] = (),
     scope: Scope | None = None,
+    check: Callable[[dict[str, int]], None] = lambda counts: None,
     logger: logging.Logger | logging.LoggerAdapter | None = None,
 ) -> dict[str, int]:
     """Runs a reduce task attempt over partition id.index of every map task's
     output, given in map task order, and writes <output>/part-r-<id.index>
     through a file in TEMP_DIR. It skips the key groups numbered in skip
-    (§4.6). Returns the attempt's counters. Raises CrashError if user code
+    (§4.6). Before it commits anything it passes its counters to check, which
+    may raise. Returns the attempt's counters. Raises CrashError if user code
     raises on a group, an error from the sources as it is, and Cancelled once
     scope is cancelled."""
     scope = scope or Scope()
@@ -188,21 +220,45 @@ def run_reduce(
         _committed([(tmp, os.path.join(spec.output, name))]),
         _attempt(spec, id, skip, logger) as a,
         out.create(tmp) as w,
+        udfhost.opened(spec.program, a.ctx, scope) as host,
     ):
+
+        def write(k: bytes, v: bytes) -> None:
+            a.ctx.count(REDUCE_OUTPUT_RECORDS)
+            a.ctx.count(REDUCE_OUTPUT_BYTES, len(k) + len(v))
+            w.write(k, v)
+
         # In map task order, so equal keys stay in input order.
         source = _Source(merge(*sources), a.ctx)
-        for n, (key, values) in enumerate(groups(source)):
-            scope.check()
-            try:
-                for k, v in a.call(n, spec.program.reducer, a.ctx, key, values):
-                    a.ctx.count(REDUCE_OUTPUT_RECORDS)
-                    a.ctx.count(REDUCE_OUTPUT_BYTES, len(k) + len(v))
-                    w.write(k, v)
-            finally:
-                source.check()
+        if host is not None:
+            with _hosted_crash():
+                for _, k, v in host.call(udfhost.REDUCE, source, skip):
+                    write(k, v)
+            host.close()  # now, as the attempt may be cancelled while it exits
+        else:
+            for n, (key, values) in enumerate(groups(source)):
+                scope.check()
+                try:
+                    for k, v in a.call(n, spec.program.reducer, a.ctx, key, values):
+                        write(k, v)
+                finally:
+                    source.check()
         source.check()
+        check(a.counts)
         scope.check()  # a cancel during the last group commits nothing
     return dict(a.counts)
+
+
+@contextmanager
+def _hosted_crash() -> Iterator[None]:
+    """Raises CrashError in place of an error that says that user code raised
+    on a record in its host."""
+    try:
+        yield
+    except udfhost.UserError as e:
+        if e.record is None:
+            raise
+        raise CrashError(e.record, e) from e
 
 
 @contextmanager
@@ -239,7 +295,7 @@ class _Source:
 class _Attempt:
     """An attempt's context, counters and skip list."""
 
-    def __init__(self, skip: Iterable[int]):
+    def __init__(self, skip: Sequence[int]):
         self.ctx: Context
         self.counts: Counter[str] = Counter()
         self._skip = frozenset(skip)
@@ -247,13 +303,18 @@ class _Attempt:
     def count(self, name: str, delta: int) -> None:
         self.counts[name] += delta
 
+    def skipped(self, n: int) -> bool:
+        """Reports whether to skip record n, and if so counts it."""
+        if n in self._skip:
+            self.ctx.count(SKIPPED_RECORDS)
+        return n in self._skip
+
     def call(self, n: int, user: Callable[..., Iterable], *args) -> Iterator:
         """Yields what user(*args), the user's code for record n, does, unless
         n is to be skipped. What user code raises becomes a CrashError, so the
         worker can report the record, except errors that are the machine's:
         after a full disk the record must be retried and never skipped."""
-        if n in self._skip:
-            self.ctx.count(SKIPPED_RECORDS)
+        if self.skipped(n):
             return
         try:
             yield from user(*args)
@@ -265,7 +326,7 @@ class _Attempt:
 
 @contextmanager
 def _attempt(
-    spec: JobSpec, id: TaskID, skip: Iterable[int], logger, input: str = ""
+    spec: JobSpec, id: TaskID, skip: Sequence[int], logger, input: str = ""
 ) -> Iterator[_Attempt]:
     """Yields an attempt at id, whose side files are committed if the block
     succeeds."""

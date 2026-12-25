@@ -10,11 +10,13 @@ import (
 	"math"
 	"net/url"
 	"path/filepath"
+	"strings"
 
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	"github.com/exios66/mapreduce-reloaded/go/internal/formats"
 	"github.com/exios66/mapreduce-reloaded/go/internal/jobfile"
 	"github.com/exios66/mapreduce-reloaded/go/internal/storage"
+	"github.com/exios66/mapreduce-reloaded/go/internal/udfhost"
 	"github.com/exios66/mapreduce-reloaded/go/pkg/api"
 )
 
@@ -25,14 +27,33 @@ const (
 	ShuffleStorage = "storage"
 )
 
+// The languages of job files: JobSpec.program_source is in LanguageGo, and
+// python_source in LanguagePython.
+const (
+	LanguageGo     = "go"
+	LanguagePython = "python"
+)
+
 // JobSpec returns the job m describes, with its program loaded from its job
 // file (ADR 0015) or, without one, looked up in the registry by name. It
 // validates the result. A nonempty source takes precedence over the name
-// and may run package initializers. It returns load, unknown program or
+// and may run package initializers. A Python job file runs in the
+// host that the command pythonHost starts; without one it is accepted, but
+// only a worker with one can run it (ADR 0029). It returns load, unknown program or
 // partitioner or shuffle, URI conversion, and job validation errors.
-func JobSpec(m *pb.JobSpec) (api.JobSpec, error) {
+func JobSpec(m *pb.JobSpec, pythonHost []string) (api.JobSpec, error) {
 	var p api.Program
-	if src := m.GetProgramSource(); src != "" {
+	if src := m.GetPythonSource(); src != "" {
+		switch {
+		case len(src) > jobfile.MaxSize:
+			return api.JobSpec{}, fmt.Errorf("wire: %s: job file is %d bytes; the limit is 1 MiB", m.GetProgram(), len(src))
+		case m.GetProgramSource() != "":
+			return api.JobSpec{}, fmt.Errorf("wire: %s: the job has both a Go and a Python job file", m.GetProgram())
+		case !strings.HasSuffix(m.GetProgram(), ".py"):
+			return api.JobSpec{}, fmt.Errorf("wire: %q: the name of a Python job file must end in .py", m.GetProgram())
+		}
+		p = udfhost.Program(m, pythonHost)
+	} else if src := m.GetProgramSource(); src != "" {
 		var err error
 		if p, err = jobfile.Load(src); err != nil {
 			return api.JobSpec{}, fmt.Errorf("wire: %s: %w", m.GetProgram(), err)

@@ -1,0 +1,126 @@
+// Messages between a worker and a host: the process that runs a job file's
+// functions when they are not in the worker's own language (ADR 0029).
+//
+// Each message is preceded by its length, four bytes, big-endian. The worker
+// writes UdfRequests to the host's standard input and reads UdfReplies from
+// its standard output. The two take turns, the worker first: every request
+// gets one reply. So neither writes while the other does, which rules out
+// deadlock, and a slow side holds the other back.
+//
+// Whatever user code does, a reply is at most 96 MiB: the worker takes no
+// longer one, as it would have to make room for it. A key and its value may
+// have 64 MiB together, and a longer write to a side file goes in pieces.
+//
+// A call may start inside another: when map output fills a sort buffer, the
+// worker answers a reply of the map call with a combine call, runs it to its
+// end, and only then answers the map call.
+
+syntax = "proto3";
+
+package mapreduce.v1;
+
+import "mapreduce/v1/types.proto";
+
+option go_package = "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1;mapreducev1";
+
+message UdfRequest {
+  oneof request {
+    // The first request: load the job file. Its reply is ready or failure.
+    UdfStart start = 1;
+    // Start a call of one of the job's functions, over many records.
+    UdfCall call = 2;
+    // The answer to more_input: the innermost call's next records.
+    UdfRecords records = 3;
+    // The answer to a reply that asks for nothing: go on.
+    UdfContinue proceed = 4;
+  }
+}
+
+// What the host needs to know about its one task attempt.
+message UdfStart {
+  // The job: its job file, parameters, and whether to use its combiner.
+  JobSpec job = 1;
+  TaskAttemptId attempt = 2;
+  // The split's file, as user code sees it. Empty for a reduce task. A path
+  // need not be UTF-8.
+  bytes input = 3;
+}
+
+message UdfCall {
+  UdfFunction function = 1;
+  // The records, or for reduce the key groups, to leave out, numbered from 0
+  // (§4.6).
+  repeated uint64 skip = 2;
+}
+
+enum UdfFunction {
+  UDF_FUNCTION_UNSPECIFIED = 0;
+  UDF_FUNCTION_MAP = 1;
+  UDF_FUNCTION_COMBINE = 2;
+  UDF_FUNCTION_REDUCE = 3;
+}
+
+message UdfContinue {}
+
+// Some of a call's input, in order: for combine and reduce, sorted by key. The
+// host groups it, as a worker does its own merged input.
+message UdfRecords {
+  repeated bytes keys = 1;
+  repeated bytes values = 2;
+  // The call's input ends here.
+  bool last = 3;
+}
+
+message UdfReply {
+  // Output of the innermost call: one key and value for each pair emitted.
+  repeated bytes keys = 1;
+  repeated bytes values = 2;
+  // For map output, the partition of each pair, if the job has its own
+  // partitioner. Otherwise empty, and the worker partitions by hash.
+  repeated uint32 partitions = 3;
+  // What user code logged, counted (§4.9) and wrote to side files (§4.5)
+  // since the last reply.
+  repeated UdfLog logs = 4;
+  map<string, int64> counters = 5;
+  repeated UdfSideOutput side_outputs = 6;
+  // What the host wants next. Unset: only to go on.
+  oneof next {
+    // The job file is loaded.
+    UdfReady ready = 7;
+    // The innermost call has used all its input so far.
+    UdfMoreInput more_input = 8;
+    // The innermost call has ended.
+    UdfDone done = 9;
+    // The attempt has failed. The host exits.
+    UdfFailure failure = 10;
+  }
+}
+
+message UdfReady {
+  // The job has a combiner, and is to use it.
+  bool has_combiner = 1;
+}
+
+message UdfMoreInput {}
+
+message UdfDone {}
+
+message UdfFailure {
+  string message = 1;
+  // The record or key group whose function crashed, if one did (§4.6).
+  optional uint64 record = 2;
+  // The job file does not load, so no attempt can succeed.
+  bool fatal = 3;
+}
+
+message UdfLog {
+  // "debug", "info", "warn" or "error".
+  string level = 1;
+  string message = 2;
+}
+
+// Bytes to append to a side file, which the first one creates.
+message UdfSideOutput {
+  string name = 1;
+  bytes data = 2;
+}

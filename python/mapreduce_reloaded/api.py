@@ -118,7 +118,11 @@ combiner = Reducer
 
 @dataclass(frozen=True)
 class Program:
-    """A user's MapReduce code: what runs, as opposed to the data it runs on."""
+    """A user's MapReduce code: what runs, as opposed to the data it runs on.
+
+    Tasks may share a process or not, and may run more than once, so the
+    functions must not rely on module variables that they change, nor a
+    partitioner on hash(), which differs between processes for bytes."""
 
     mapper: Mapper
     reducer: Reducer

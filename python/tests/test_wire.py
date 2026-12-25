@@ -55,9 +55,41 @@ def test_job_spec_rejects(change, msg):
         wire.job_spec(job(**change), examples.programs())
 
 
-def test_job_spec_cannot_run_job_files():
-    with pytest.raises(wire.CannotRun, match="job file"):
-        wire.job_spec(job(program_source="package main"), examples.programs())
+def test_job_spec_of_a_go_job_file():
+    """Only a worker with a host for Go runs one (ADR 0029)."""
+    m = job(program="x.go", program_source="package main")
+    with pytest.raises(wire.CannotRun, match="x.go is a Go job file"):
+        wire.job_spec(m, {})
+    spec = wire.job_spec(m, {}, ["mr", "udf-host"])
+    assert spec.program.mapper.command == ["mr", "udf-host"]
+    assert spec.program.mapper.job == m
+
+
+def test_job_spec_of_a_python_job_file():
+    source = "from mapreduce_reloaded.examples.wordcount import program"
+    m = job(program="x.py", python_source=source)
+    assert wire.job_spec(m, {}).program.combiner is None
+    m.use_combiner = True
+    assert wire.job_spec(m, {}).program == examples.programs()["wordcount"]
+    m.python_source = "x = 1"
+    with pytest.raises(ValueError, match="wire: x.py: job file: it has no program"):
+        wire.job_spec(m, {})
+
+
+@pytest.mark.parametrize(
+    "change, msg",
+    [
+        ({"python_source": "#" * (2**20 + 1)}, "job file is 1048577 bytes; the limit is 1 MiB"),
+        ({"program_source": "package job"}, "both a Go and a Python job file"),
+        # An older coordinator would run its own program of that name.
+        ({"program": "wordcount"}, '"wordcount": the name of a Python job file must end in .py'),
+    ],
+)
+def test_a_python_job_file_that_is_refused(change, msg):
+    m = job(**{"program": "x.py", "python_source": "x"} | change)
+    assert [msg in e for e in wire.validate(m)] == [True]
+    with pytest.raises(ValueError, match=msg):
+        wire.job_spec(m, examples.programs(), ["mr", "udf-host"])
 
 
 def test_split():

@@ -117,7 +117,7 @@ What is bounded instead is memory:
 
 ### Interpreted job files
 
-A user's job is a Go source file that each worker interprets with
+A user's job can be a Go source file, which each worker interprets with
 [Yaegi](https://github.com/traefik/yaegi), because the image has no
 compiler ([ADR 0015](design/0015-user-job-files.md)). Yaegi's version is
 pinned in `go/go.mod`. This is a cost of Go as the job language in a static
@@ -241,11 +241,11 @@ Do not read this as two equal implementations.
 - The **Compose cluster is Go** unless the override
   [`python-workers.yaml`](../deploy/compose/python-workers.yaml) adds Python
   workers, and every experiment used Go alone.
-- The **Python worker runs fewer jobs** than the Go one: the example programs
-  over local files, one task at a time. It cannot load a job file or read
-  S3 ([interoperability](interop.md)).
-- There are **no Python map or reduce functions on Go workers** (#38). Job
-  files are Go source, run by Yaegi.
+- The **Python worker does less** than the Go one: one task at a time, and
+  only local files, not S3 ([interoperability](interop.md)).
+- A **job file in the worker's other language costs a process** for each task
+  attempt, and every record crosses to it and back
+  ([ADR 0029](design/0029-job-files-in-both-languages.md)).
 
 So the shape is a production implementation plus an oracle, not a choice of
 two production clusters. The Python side shows the contract is

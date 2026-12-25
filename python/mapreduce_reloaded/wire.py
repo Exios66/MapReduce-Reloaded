@@ -2,19 +2,19 @@
 types the coordinator and workers use, mirroring go/internal/wire, and checks
 a JobSpec message as go/pkg/api's JobSpec.Validate does.
 
-The Python coordinator never runs user code, so it cannot load a job file
-or look up a Go program. It accepts a job that names a built-in program or
-carries a job file; a job file that does not load fails its first attempt
-as a fatal task failure, and with it the job (#198).
+The Python coordinator never runs user code, so it loads no job file, in Go
+or in Python, and cannot look up a Go program. It accepts a job that names a
+built-in program or carries a job file; a job file that does not load fails
+its first attempt as a fatal task failure, and with it the job (#198).
 """
 
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from urllib.parse import quote, unquote, urlsplit
 
-from mapreduce_reloaded import api
+from mapreduce_reloaded import api, jobfile, udfhost
 from mapreduce_reloaded.examples import NAMES
 from mapreduce_reloaded.formats import Split
 from mapreduce_reloaded.gen.mapreduce.v1 import types_pb2
@@ -27,8 +27,10 @@ PROGRAMS = frozenset(NAMES)
 # The most reduce tasks a job may have, as go/pkg/api.MaxReduceTasks.
 MAX_REDUCE_TASKS = 10_000
 
-# The largest program_source, in bytes, as go/internal/jobfile.MaxSize.
-MAX_SOURCE = 1 << 20
+# The languages of job files: JobSpec.program_source is in GO, and
+# python_source in PYTHON.
+GO = "go"
+PYTHON = "python"
 
 # The values of JobSpec.shuffle: where map output waits for the reduce tasks
 # (ADR 0026). Empty means SHUFFLE_WORKER.
@@ -42,12 +44,17 @@ _CODECS = ("", "none", "zstd", "snappy")
 def validate(m: types_pb2.JobSpec, programs=PROGRAMS) -> list[str]:
     """Returns validation messages for m, worded as go/pkg/api.JobSpec.Validate,
     or an empty list if these checks pass. programs names the workers' built-in
-    programs; a nonempty program_source bypasses that lookup. Path ValueErrors
+    programs; a job file bypasses that lookup. Path ValueErrors
     become messages. This does not read files or validate user code."""
     errs = []
-    if (n := len(m.program_source.encode())) > MAX_SOURCE:
+    source = m.python_source or m.program_source
+    if (n := len(source.encode())) > jobfile.MAX_SIZE:
         errs.append(f"wire: {m.program}: job file is {n} bytes; the limit is 1 MiB")
-    elif not m.program_source and m.program not in programs:
+    elif m.python_source and m.program_source:
+        errs.append(f"wire: {m.program}: the job has both a Go and a Python job file")
+    elif m.python_source and not m.program.endswith(".py"):
+        errs.append(f"wire: {_q(m.program)}: the name of a Python job file must end in .py")
+    elif not source and m.program not in programs:
         errs.append(f"wire: unknown program {_q(m.program)}")
     if m.partitioner not in ("", "hash"):
         errs.append(f"wire: unknown partitioner {_q(m.partitioner)}")
@@ -128,15 +135,29 @@ class CannotRun(Exception):
     """This worker cannot run the job, though another may."""
 
 
-def job_spec(m: types_pb2.JobSpec, programs: Mapping[str, api.Program]) -> api.JobSpec:
-    """Returns the job m describes, with its program from programs. Raises
-    CannotRun for a job file, which is Go source (ADR 0015), and ValueError if
-    the job is not valid."""
-    if m.program_source:
-        raise CannotRun(f"{m.program} is a Go job file, which a Python worker cannot run")
+def job_spec(
+    m: types_pb2.JobSpec,
+    programs: Mapping[str, api.Program],
+    go_host: Sequence[str] = (),
+) -> api.JobSpec:
+    """Returns the job m describes. Its program is one of programs, or a
+    Python job file, which it loads, or a Go one, which runs in the host that
+    the command go_host starts (ADR 0029). Raises CannotRun for a Go job
+    file without that, and ValueError if the job is not valid."""
+    go = bool(m.program_source) and not m.python_source
+    if go and not go_host:
+        raise CannotRun(f"{m.program} is a Go job file, and this worker has no -mr to run it with")
     if errs := validate(m, programs):
         raise ValueError("; ".join(errs))
-    p = programs[m.program]
+    if go:
+        p = udfhost.program(m, go_host)
+    elif not m.python_source:
+        p = programs[m.program]
+    else:
+        try:
+            p = jobfile.load(m.python_source)
+        except ValueError as e:
+            raise ValueError(f"wire: {m.program}: {e}") from e
     if m.partitioner == "hash":
         p = replace(p, partitioner=partition)
     if not m.use_combiner:

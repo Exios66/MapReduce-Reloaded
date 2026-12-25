@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -188,5 +189,22 @@ func TestExamplesMatchPython(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// The job files in examples/ give the same bytes as the compiled-in programs
+// they are versions of.
+func TestExampleJobFiles(t *testing.T) {
+	jobs := exampleJobs(t)
+	for _, program := range []string{"distsort", "invertedindex"} {
+		t.Run(program, func(t *testing.T) {
+			t.Parallel()
+			job, out := jobs[program], filepath.Join(t.TempDir(), "out")
+			args := append([]string{"run", "-local"}, job.args(repo+"/examples/"+program+".go", out, 3, 4, "text")...)
+			if err := run(args, io.Discard, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			compareParts(t, parts(t, out), parts(t, filepath.Join(examples, program, "expected", "r4")))
+		})
 	}
 }

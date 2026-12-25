@@ -13,7 +13,8 @@ CORPUS = ROOT / "testdata" / "corpus"
 pytestmark = pytest.mark.skipif(shutil.which("go") is None, reason="needs the Go toolchain")
 
 
-def test_local_mode_go_and_python_agree(tmp_path):
+@pytest.mark.parametrize("program", ["wordcount", "../examples/wordcount.py"])
+def test_local_mode_go_and_python_agree(tmp_path, program):
     """The README's local-mode quick start: Go and Python write the same files."""
     inputs = str(CORPUS / "*.txt")
     go, py = tmp_path / "go", tmp_path / "py"
@@ -47,7 +48,7 @@ def test_local_mode_go_and_python_agree(tmp_path):
             "3",
             "-r",
             "4",
-            "wordcount",
+            program,
             str(py),
             inputs,
         ],

@@ -6,8 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -18,6 +22,7 @@ import (
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	"github.com/exios66/mapreduce-reloaded/go/internal/formats/kv"
 	"github.com/exios66/mapreduce-reloaded/go/internal/task"
+	"github.com/exios66/mapreduce-reloaded/go/internal/udfhost"
 )
 
 // A failure report says which record crashed the user's code, which map
@@ -31,6 +36,8 @@ func TestReportFailure(t *testing.T) {
 		want *pb.TaskFailure
 	}{
 		{errors.New("boom"), &pb.TaskFailure{}},
+		{fmt.Errorf("map: %w", &udfhost.Failure{Fatal: true}), &pb.TaskFailure{Fatal: true}},
+		{fmt.Errorf("map: %w", &udfhost.Failure{}), &pb.TaskFailure{}},
 		{fmt.Errorf("map: %w", &task.CrashError{Record: 7}), &pb.TaskFailure{FailedRecord: proto.Uint64(7)}},
 		{fmt.Errorf("reduce: %w", &lostOutput{src, errors.New("gone")}), &pb.TaskFailure{LostOutput: src}},
 		{fmt.Errorf("map: %w", &fatalError{errors.New("bad job")}), &pb.TaskFailure{Fatal: true}},
@@ -47,6 +54,116 @@ func TestReportFailure(t *testing.T) {
 // gone, so that its map task runs again; otherwise the reduce task fails on
 // it every time. So is one in shared storage, since the map task's next
 // attempt replaces it (ADR 0026). An error that is not damage is not.
+// TestReportCanBeSent checks that a report can be sent whatever user code
+// says: gRPC refuses a string that is not UTF-8, and a message over 4 MiB.
+func TestReportCanBeSent(t *testing.T) {
+	w, log := &Worker{}, slog.New(slog.DiscardHandler)
+	for _, req := range []*pb.ReportTaskRequest{
+		w.report(nil, log, nil, nil, errors.New("bad caf\xe9")),
+		w.report(nil, log, nil, map[string]int64{"caf\xe9": 1, "ok": 2}, nil),
+		w.report(nil, log, nil, nil, errors.New(strings.Repeat("é", 5<<20))),
+		w.report(nil, log, nil, map[string]int64{strings.Repeat("é", 5<<20): 1}, nil),
+	} {
+		if b, err := proto.Marshal(req); err != nil || len(b) > 1<<20 {
+			t.Errorf("%d bytes, %v", len(b), err)
+		}
+	}
+	counts := map[string]int64{}
+	for i := range 400_000 { // as user code that counts each word it sees
+		counts[fmt.Sprint("word-", i)] = 1
+	}
+	if got := w.report(nil, log, nil, counts, nil); !strings.Contains(got.GetFailure().GetMessage(), "counters") {
+		t.Errorf("a report of %d bytes is not a failure that names the counters", proto.Size(got))
+	}
+}
+
+// An attempt with too many counters to report fails before it commits its
+// output, which would keep the job from running again.
+func TestTooManyCountersCommitNothing(t *testing.T) {
+	// Far too many; and so few too many that only the whole report is too big.
+	for name, count := range map[string]string{
+		"many": `
+	for i := 0; i < 400000; i++ {
+		ctx.Count(strconv.Itoa(i)+"-word", 1)
+	}`,
+		"just too many": `
+	ctx.Count(strings.Repeat("x", ` + strconv.Itoa(maxReport-40) + `)+strconv.Itoa(1), 1)`,
+	} {
+		t.Run(name, func(t *testing.T) { tooManyCounters(t, count) })
+	}
+}
+
+func tooManyCounters(t *testing.T, count string) {
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
+	if err := errors.Join(os.WriteFile(in, []byte("a\n"), 0o644), task.Setup(t.Context(), out)); err != nil {
+		t.Fatal(err)
+	}
+	count = `
+	f, err := ctx.SideOutput("side")
+	if err != nil {
+		return err
+	}
+` + count + `
+	_, err = f.Write(key)
+	return err
+}
+`
+	const partitions = 500 // whose places are part of a map task's report
+	job := &pb.JobSpec{
+		Program: "x.go", Inputs: []string{in}, Output: out, NumReduceTasks: partitions,
+		ProgramSource: `package job
+
+import (
+	"strconv"
+	"strings"
+
+	"mapreduce/api"
+)
+
+func Map(ctx api.Context, key, value []byte, emit api.Emitter) error {` + count + `
+func Reduce(ctx api.Context, key []byte, values func(yield func([]byte) bool), emit api.Emitter) error {` + count + `
+var _ = strings.Repeat
+`,
+	}
+	attempt := func(kind pb.TaskKind) *pb.TaskAttemptId {
+		return &pb.TaskAttemptId{Task: &pb.TaskId{JobId: "job-1", Kind: kind}}
+	}
+	mapOutput := filepath.Join(dir, "m")
+	f, err := os.Create(mapOutput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kvs := kv.NewWriter(f)
+	if err := errors.Join(kvs.Write([]byte("a"), nil), kvs.Close(), f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	w, log := New(nil, filepath.Join(dir, "work"), &pb.WorkerInfo{ShuffleAddress: "w1:1"}), slog.New(slog.DiscardHandler)
+	w.id = "r1-w1"
+	_, _, mapErr := w.runMap(t.Context(), &pb.MapTask{Attempt: attempt(pb.TaskKind_TASK_KIND_MAP), Job: job, Split: &pb.InputSplit{Uri: in, Length: 2}}, log, nil)
+	_, reduceErr := w.runReduce(t.Context(), &pb.ReduceTask{Attempt: attempt(pb.TaskKind_TASK_KIND_REDUCE), Job: job, Sources: []*pb.PartitionLocation{{Uri: mapOutput}}}, log, nil)
+	for _, err := range []error{mapErr, reduceErr} {
+		if err == nil || !strings.Contains(err.Error(), "counters") {
+			t.Errorf("got %v; want an error that names the counters", err)
+		}
+	}
+	left, err := filepath.Glob(filepath.Join(out, "*"))
+	if err != nil || len(left) != 1 || filepath.Base(left[0]) != task.TempDir {
+		t.Errorf("left %v, %v; want only %s", left, err, task.TempDir)
+	}
+	for _, root := range []string{w.workDir, out} { // where a map task may have put its output
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				t.Errorf("left %s", path)
+			}
+			return err
+		})
+		if err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 func TestDamagedOutputIsLost(t *testing.T) {
 	fetched := &pb.PartitionLocation{MapIndex: 2, WorkerAddress: "w1:1"}
 	stored := &pb.PartitionLocation{MapIndex: 2, Uri: "file:///out/m2"}

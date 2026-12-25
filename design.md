@@ -57,7 +57,7 @@ bin/mr cat /data/out/wc | head                    # read the output
 | --- | --- |
 | where inputs are in shared storage | trailing arguments: paths or globs under `/data` (or `s3://…`) |
 | where outputs go in shared storage | the output directory, e.g. `/data/out/wc` |
-| a file with map and reduce functions | a `.go` job file, read on the client and sent with the job ([ADR 0015](docs/design/0015-user-job-files.md)) |
+| a file with map and reduce functions | a `.go` or `.py` job file, read on the client and sent with the job ([ADR 0015](docs/design/0015-user-job-files.md), [ADR 0029](docs/design/0029-job-files-in-both-languages.md)) |
 | the number of map tasks | `-m M`, exact: the input is cut into M splits, shared among the files by size, at least one each |
 | the number of reduce tasks | `-r R` |
 
@@ -83,8 +83,8 @@ The README's [quick start](README.md#quick-start) runs these commands, and
 
 Go 1.26 for the coordinator, the workers and the client: goroutines suit a
 server that holds many streams open, gRPC support is first-class, and a
-static binary makes a small distroless image. Job files are Go too, so users
-write the same API the built-in programs use.
+static binary makes a small distroless image. Job files are Go, so users
+write the same API the built-in programs use, or Python.
 
 Python 3.11+ is a second, reference implementation of the API, the file
 format, the partition hash and local mode, with a coordinator server and a
@@ -139,7 +139,7 @@ input with a plain copy and read output without a container
 | Input | Text, one record per line (key = byte offset, value = line), or MRKV records (`-input-format kv`) |
 | Intermediate | MRKV: our block format of length-prefixed key/value records, with a CRC-32C per block and a footer; blocks optionally compressed with zstd or Snappy ([spec](docs/file-format.md), [ADR 0004](docs/design/0004-intermediate-file-format.md)). One sorted file per map task and reduce partition |
 | Output | Text, `key<TAB>value` per line, one `part-r-NNNNN` per reduce task (default), or MRKV (`-output-format kv`) |
-| Job file | Go source, package `job`, at most 1 MiB ([ADR 0015](docs/design/0015-user-job-files.md)) |
+| Job file | Go source, package `job`, or a Python module with a `program`, at most 1 MiB ([ADR 0015](docs/design/0015-user-job-files.md), [ADR 0029](docs/design/0029-job-files-in-both-languages.md)) |
 | RPC messages | Protobuf |
 
 MRKV was chosen over Arrow or Parquet because keys and values are opaque
@@ -645,7 +645,7 @@ no reducer is told about them.
 | Keys and values are strings (§2) | `[]byte` in Go and `bytes` in Python. User code encodes its own data. | Both languages then sort and hash identically, with no extra rules. | [ADR 0005](docs/design/0005-programming-api.md), [explainer](docs/explainers/07-programming-api.md) |
 | Keys are processed in sorted order within a partition (§4.2). The paper does not say how equal keys' values are ordered. | Equal keys keep map-task order, and within a map task, emit order. | Stable sorts and a merge in map task order make output reproducible, and Go and Python match. | [file format](docs/file-format.md), [explainer](docs/explainers/09-external-sort.md) |
 | M and R are chosen by the user, with splits of 16 to 64 MB and R a small multiple of the workers (§3.1, §3.5) | Default split size is 64 MiB (`split.DefaultSize`). Default R is 2 per registered worker (`split.DefaultR`). `-m` and `-r` override them in `mr`; `-m` asks for M, and each non-empty file gets at least one split (ADR 0016). | These follow the paper's guidance, and the assignment's client names M and R. Small inputs give few splits, so M can be smaller than the number of workers. | [explainer](docs/explainers/12-splits.md) |
-| User code is linked into the user's program (§2) | A job is a Go source file sent with the job and interpreted by each worker; built-in programs are compiled in. | The assignment's client submits a file, and the workers are static binaries with no compiler. | [ADR 0015](docs/design/0015-user-job-files.md) |
+| User code is linked into the user's program (§2) | A job is a Go or Python source file sent with the job, which each worker interprets or hands to a subprocess; built-in programs are compiled in. | The assignment's client submits a file, and the workers are static binaries with no compiler. | [ADR 0015](docs/design/0015-user-job-files.md), [ADR 0029](docs/design/0029-job-files-in-both-languages.md) |
 | One implementation, in C++ | Go is primary. Python is a reference implementation of the API and local mode, with a coordinator server and a worker that run with the Go ones; the Compose cluster is Go unless `python-workers.yaml` adds Python workers. | A second implementation checks the contract. The experiments need speed, so they use Go. | [ADR 0001](docs/design/0001-languages-and-shared-contract.md), [explainer](docs/explainers/11-local-mode.md) |
 | Clusters of about 1,800 machines (§5.1) | Docker Compose on one VM with 4 vCPUs and 8 GB of RAM: one coordinator and four workers, each limited to one CPU. | It is the hardware available, it still exercises every protocol path, and the CPU limits make spreading tasks over workers pay off. | [cluster VM](docs/cluster-vm.md), [explainer](docs/explainers/14-cluster.md) |
 
@@ -653,7 +653,7 @@ no reducer is told about them.
 
 - [Paper mapping](docs/paper-mapping.md): each paper feature, its code and the
   test that proves it.
-- [Design records](docs/design/): ADRs 0001 to 0028 (there is no 0023), one
+- [Design records](docs/design/): ADRs 0001 to 0029 (there is no 0023), one
   per decision that shaped the code.
 - [Explainers](docs/explainers/): one plain-language page per feature, from the
   RPC contract (03) to the Python worker (26).

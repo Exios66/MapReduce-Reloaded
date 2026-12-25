@@ -30,7 +30,7 @@ from mapreduce_reloaded.gen.mapreduce.v1 import (
     types_pb2,
 )
 from mapreduce_reloaded.split import default_r, plan, plan_m
-from mapreduce_reloaded.wire import PROGRAMS, input_split, path, validate
+from mapreduce_reloaded.wire import GO, PROGRAMS, PYTHON, input_split, path, validate
 
 log = logging.getLogger(__name__)
 
@@ -366,15 +366,16 @@ def locality(split: types_pb2.InputSplit, w: types_pb2.WorkerInfo | None) -> int
 
 def missing(w: types_pb2.WorkerInfo | None, job: types_pb2.JobSpec) -> str:
     """Names the first thing job needs that worker w lacks, or returns "" if
-    w can run it. A worker that sends no capabilities can run every job (ADR
-    0027)."""
+    w can run it. A worker that sends no capabilities is older than they are.
+    It can run every job (ADR 0027) but one with a Python job file, a program
+    it does not know (ADR 0029)."""
+    language = PYTHON if job.python_source else GO if job.program_source else ""
     if w is None or not w.HasField("capabilities"):
-        return ""
+        return f"{language} job files" if language == PYTHON else ""
     c = w.capabilities
-    # Go is the only language job files have (ADR 0015).
-    if job.program_source:
-        if "go" not in c.job_file_languages:
-            return "go job files"
+    if language:
+        if language not in c.job_file_languages:
+            return f"{language} job files"
     elif job.program not in c.programs:
         return f'program "{job.program}"'
     for codec in (job.intermediate_codec, job.output_codec):

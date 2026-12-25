@@ -22,6 +22,7 @@ import (
 	"github.com/exios66/mapreduce-reloaded/go/internal/formats"
 	"github.com/exios66/mapreduce-reloaded/go/internal/formats/kv"
 	"github.com/exios66/mapreduce-reloaded/go/internal/storage"
+	"github.com/exios66/mapreduce-reloaded/go/internal/udfhost"
 	"github.com/exios66/mapreduce-reloaded/go/pkg/api"
 )
 
@@ -51,10 +52,20 @@ func StoredMapOutput(output, job string, id api.TaskID, r int) string {
 	return storage.Join(output, TempDir, fmt.Sprintf("map-%05d-r-%05d.%s.attempt-%d.kv", id.Index, r, job, id.Attempt))
 }
 
-type progressKey struct{}
+type (
+	progressKey struct{}
+	checkKey    struct{}
+)
+
+// WithCheck returns a context that makes an attempt pass its counters to
+// check once its work is done, and fail with its error, if any, so that it
+// commits nothing.
+func WithCheck(ctx context.Context, check func(counts map[string]int64) error) context.Context {
+	return context.WithValue(ctx, checkKey{}, check)
+}
 
 // WithProgress returns a context that makes Map call report after each
-// record with the fraction of the split's bytes it has read, from 0 to 1. It
+// record, or batch of them if a host maps them, with the fraction of the split's bytes it has read, from 0 to 1. It
 // runs on the attempt's goroutine once per record, so it must be quick. The
 // fraction counts reading the input only: it reaches 1 before Map sorts and
 // writes the output. Map reports nothing for an input reader that cannot say
@@ -116,6 +127,15 @@ func mapSplit(ctx context.Context, spec api.JobSpec, id api.TaskID, split format
 		}
 	}()
 	defer recovered(&err)
+	// The job file's functions run in a host if they are not in Go; host is
+	// nil if they run here.
+	host, err := udfhost.Open(ctx, spec.Program, tc)
+	if err != nil {
+		return nil, nil, err
+	}
+	if host != nil {
+		defer host.Close()
+	}
 	p := spec.Program
 	partitioner := p.Partitioner
 	if partitioner == nil {
@@ -125,7 +145,10 @@ func mapSplit(ctx context.Context, spec api.JobSpec, id api.TaskID, split format
 	sorters := make([]*extsort.Sorter, spec.R)
 	for r := range sorters {
 		cfg := extsort.Config{Dir: dir, Budget: extsort.DefaultBudget / len(sorters), Codec: codec}
-		if p.Combiner != nil {
+		switch {
+		case host != nil && host.HasCombiner():
+			cfg.Combine = hostedCombine(tc, host)
+		case host == nil && p.Combiner != nil:
 			cfg.Combine = combine.Func(tc, p.Combiner)
 		}
 		sorters[r] = extsort.New(cfg)
@@ -138,28 +161,28 @@ func mapSplit(ctx context.Context, spec api.JobSpec, id api.TaskID, split format
 	}
 	defer closeJoin(&err, records)
 	tc.Count(MapInputBytes, split.End-split.Start)
-	report, _ := ctx.Value(progressKey{}).(func(float64))
-	pos, positioned := records.(formats.Positioned)
-	total := float64(split.End - split.Start)
-	emit := emitter(func(key, value []byte) error {
+	input := &mapInput{RecordReader: records, tc: tc, size: float64(split.End - split.Start)}
+	input.report, _ = ctx.Value(progressKey{}).(func(float64))
+	input.pos, _ = records.(formats.Positioned)
+	add := func(partition uint32, key, value []byte) error {
 		tc.Count(MapOutputRecords, 1)
-		return sorters[partitioner.Partition(key, spec.R)].Add(key, value)
-	})
-	for n := uint64(0); records.Next(); n++ {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-		tc.Count(MapInputRecords, 1)
-		if err := tc.call(n, func() error { return p.Mapper.Map(tc, records.Key(), records.Value(), emit) }); err != nil {
-			return nil, nil, err
-		}
-		if report != nil && positioned && total > 0 {
-			// The last line may end past the split, so Offset can exceed it.
-			report(min(float64(pos.Offset())/total, 1))
-		}
+		return sorters[partition].Add(key, value)
 	}
-	if err := records.Err(); err != nil {
-		return nil, nil, err
+	if host != nil {
+		if err := host.Call(udfhost.Map, input, skip, add); err != nil {
+			return nil, nil, crashed(err)
+		}
+	} else {
+		emit := emitter(func(key, value []byte) error { return add(partitioner.Partition(key, spec.R), key, value) })
+		for n := uint64(0); input.Next(); n++ {
+			if err := tc.call(n, func() error { return p.Mapper.Map(tc, input.Key(), input.Value(), emit) }); err != nil {
+				return nil, nil, err
+			}
+			input.Processed()
+		}
+		if err := input.Err(); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	sizes = make([]int64, len(sorters))
@@ -177,7 +200,57 @@ func mapSplit(ctx context.Context, spec api.JobSpec, id api.TaskID, split format
 		}
 		tc.Count(MapOutputBytes, sizes[r])
 	}
-	return sizes, tc.counts, ctx.Err() // a cancel during the last write commits no side files
+	if host != nil {
+		host.Close() // now, as the attempt may be cancelled while it exits
+	}
+	return sizes, tc.counts, tc.done() // a cancel during the last write commits no side files
+}
+
+// mapInput is the records of a map task's split. It counts them, and ends
+// with ctx's error when the attempt is cancelled.
+type mapInput struct {
+	formats.RecordReader
+	tc     *taskContext
+	pos    formats.Positioned // nil if the format cannot say how far it has read
+	report func(fraction float64)
+	size   float64 // of the split, in bytes
+}
+
+func (m *mapInput) Next() bool {
+	if m.tc.ctx.Err() != nil || !m.RecordReader.Next() {
+		return false
+	}
+	m.tc.Count(MapInputRecords, 1)
+	return true
+}
+
+// Processed reports how much of the split is read. It is for when every record
+// read has been mapped, as udfhost.Processed says of a host.
+func (m *mapInput) Processed() {
+	if m.report == nil || m.pos == nil || m.size == 0 || m.pos.Offset() == 0 {
+		return
+	}
+	// The last line may end past the split, so Offset can exceed it.
+	m.report(min(float64(m.pos.Offset())/m.size, 1))
+}
+
+func (m *mapInput) Err() error { return errors.Join(m.tc.ctx.Err(), m.RecordReader.Err()) }
+
+// hostedCombine runs the combiner of a job file in another language.
+func hostedCombine(tc *taskContext, host *udfhost.Host) extsort.CombineFunc {
+	return combine.Counted(tc, func(in extsort.Records, emit func(key, value []byte) error) error {
+		return host.Call(udfhost.Combine, in, nil, func(_ uint32, key, value []byte) error { return emit(key, value) })
+	})
+}
+
+// crashed returns err as a *CrashError if it says that the user's code
+// crashed on a record in its host.
+func crashed(err error) error {
+	var f *udfhost.Failure
+	if errors.As(err, &f) && f.Record != nil {
+		return &CrashError{Record: *f.Record, Panic: f.Message}
+	}
+	return err
 }
 
 // TempDir is the directory under a job's output where attempts write
@@ -220,6 +293,19 @@ func Reduce(ctx context.Context, spec api.JobSpec, id api.TaskID, sources []exts
 		return w.Write(key, value)
 	})
 	merged := extsort.Merge(sources...) // in map task order, so equal keys stay in input order
+	host, err := udfhost.Open(ctx, spec.Program, tc)
+	if err != nil {
+		return nil, err
+	}
+	if host != nil {
+		defer host.Close()
+		err := host.Call(udfhost.Reduce, counted{merged, tc}, skip, func(_ uint32, key, value []byte) error { return emit(key, value) })
+		if err != nil {
+			return nil, crashed(err)
+		}
+		host.Close() // now, as the attempt may be cancelled while it exits
+		return tc.counts, tc.done()
+	}
 	n := uint64(0)
 	for key, values := range extsort.Groups(counted{merged, tc}) {
 		if err := ctx.Err(); err != nil {
@@ -233,7 +319,7 @@ func Reduce(ctx context.Context, spec api.JobSpec, id api.TaskID, sources []exts
 	if err := merged.Err(); err != nil {
 		return nil, err
 	}
-	return tc.counts, ctx.Err() // a cancel during the last group commits nothing
+	return tc.counts, tc.done() // a cancel during the last group commits nothing
 }
 
 // OpenSources opens MRKV files as reduce sources. The returned function
@@ -375,11 +461,29 @@ func newContext(ctx context.Context, spec api.JobSpec, id api.TaskID, skip []uin
 	return c
 }
 
+// done returns why the attempt may not commit its work, or nil: it was
+// cancelled, or its counters fail the check of WithCheck.
+func (c *taskContext) done() error {
+	if check, ok := c.ctx.Value(checkKey{}).(func(map[string]int64) error); ok {
+		if err := check(c.counts); err != nil {
+			return err
+		}
+	}
+	return c.ctx.Err()
+}
+
+// skipped reports whether to skip record n, and if so counts it.
+func (c *taskContext) skipped(n uint64) bool {
+	if c.skip[n] {
+		c.Count(SkippedRecords, 1)
+	}
+	return c.skip[n]
+}
+
 // call runs f, the user's code for record n, unless n is to be skipped. A
 // panic in f becomes a *CrashError, so the worker can report the record.
 func (c *taskContext) call(n uint64, f func() error) (err error) {
-	if c.skip[n] {
-		c.Count(SkippedRecords, 1)
+	if c.skipped(n) {
 		return nil
 	}
 	defer func() {

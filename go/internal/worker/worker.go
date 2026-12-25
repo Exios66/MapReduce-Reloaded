@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,6 +38,7 @@ import (
 	"github.com/exios66/mapreduce-reloaded/go/internal/shuffle"
 	"github.com/exios66/mapreduce-reloaded/go/internal/storage"
 	"github.com/exios66/mapreduce-reloaded/go/internal/task"
+	"github.com/exios66/mapreduce-reloaded/go/internal/udfhost"
 	"github.com/exios66/mapreduce-reloaded/go/internal/wire"
 	"github.com/exios66/mapreduce-reloaded/go/pkg/api"
 )
@@ -63,6 +65,8 @@ type Worker struct {
 	// KeepEndedJobs keeps the map output of jobs that have ended, for
 	// debugging and for tests that inspect it.
 	KeepEndedJobs bool
+	// PythonHost is the command that runs Python job files, if any (ADR 0029).
+	PythonHost []string
 }
 
 // New returns a worker that writes map output under workDir. If
@@ -73,11 +77,17 @@ func New(coordinator pb.CoordinatorServiceClient, workDir string, info *pb.Worke
 }
 
 // Capabilities says what this program's workers can run, for WorkerInfo: the
-// programs compiled into it, Go job files, and every codec and storage
-// backend it has (ADR 0027).
-func Capabilities() *pb.WorkerCapabilities {
+// programs compiled into it, job files in Go and, if python, in Python,
+// and every codec and storage backend it has (ADR 0027).
+func Capabilities(python bool) *pb.WorkerCapabilities {
+	languages := []string{wire.LanguageGo}
+	if python {
+		languages = append(languages, wire.LanguagePython)
+	}
 	return &pb.WorkerCapabilities{
-		Programs: api.Programs(), JobFileLanguages: []string{"go"}, Codecs: kv.Codecs(), StorageSchemes: storage.Schemes(),
+		Programs:         api.Programs(),
+		JobFileLanguages: languages,
+		Codecs:           kv.Codecs(), StorageSchemes: storage.Schemes(),
 	}
 }
 
@@ -365,7 +375,7 @@ func (w *Worker) attemptLogger(attempt *pb.TaskAttemptId) *slog.Logger {
 // calls progress, if not nil, with the fraction of the split read (see
 // task.WithProgress).
 func (w *Worker) runMap(ctx context.Context, m *pb.MapTask, log *slog.Logger, progress func(float64)) ([]*pb.PartitionLocation, map[string]int64, error) {
-	spec, err := wire.JobSpec(m.GetJob())
+	spec, err := wire.JobSpec(m.GetJob(), w.PythonHost)
 	if err != nil {
 		return nil, nil, &fatalError{err}
 	}
@@ -393,14 +403,10 @@ func (w *Worker) runMap(ctx context.Context, m *pb.MapTask, log *slog.Logger, pr
 			return task.MapToStorage(ctx, spec, job, id, split, dir, m.GetSkipRecords(), log)
 		}
 	}
-	sizes, counts, err := run()
-	if err != nil {
-		return nil, nil, err
-	}
-	locations := make([]*pb.PartitionLocation, len(sizes))
-	for r, size := range sizes {
+	locations := make([]*pb.PartitionLocation, spec.R)
+	for r := range locations {
 		loc := &pb.PartitionLocation{
-			MapIndex: id.Index, Partition: uint32(r), SizeBytes: uint64(size),
+			MapIndex: id.Index, Partition: uint32(r), SizeBytes: math.MaxUint64, // until it is known
 			WorkerAddress: addr,
 		}
 		if addr == "" {
@@ -409,6 +415,14 @@ func (w *Worker) runMap(ctx context.Context, m *pb.MapTask, log *slog.Logger, pr
 			}
 		}
 		locations[r] = loc
+	}
+	ctx = w.withReportCheck(ctx, m.GetAttempt(), locations)
+	sizes, counts, err := run()
+	if err != nil {
+		return nil, nil, err
+	}
+	for r, size := range sizes {
+		locations[r].SizeBytes = uint64(size)
 		w.stats.mapOutputBytes.Add(uint64(size))
 	}
 	// Clamped: a user program may count on a framework name too.
@@ -421,7 +435,7 @@ func (w *Worker) runMap(ctx context.Context, m *pb.MapTask, log *slog.Logger, pr
 // merge fetches and reduces in one pass, with no separate copy and sort
 // phases, so the bytes read from all the sources measure the whole task.
 func (w *Worker) runReduce(ctx context.Context, m *pb.ReduceTask, log *slog.Logger, progress func(float64)) (counts map[string]int64, err error) {
-	spec, err := wire.JobSpec(m.GetJob())
+	spec, err := wire.JobSpec(m.GetJob(), w.PythonHost)
 	if err != nil {
 		return nil, &fatalError{err}
 	}
@@ -439,7 +453,7 @@ func (w *Worker) runReduce(ctx context.Context, m *pb.ReduceTask, log *slog.Logg
 		defer func() { err = errors.Join(err, r.Close()) }()
 		sources[i] = checked(kv.NewReader(read.wrap(r)), src)
 	}
-	if counts, err = task.Reduce(ctx, spec, id, sources, m.GetSkipRecords(), log); err == nil {
+	if counts, err = task.Reduce(w.withReportCheck(ctx, m.GetAttempt(), nil), spec, id, sources, m.GetSkipRecords(), log); err == nil {
 		w.stats.outputBytes.Add(uint64(max(0, counts[task.ReduceOutputBytes])))
 	}
 	return counts, err
@@ -514,24 +528,66 @@ func (w *Worker) report(id *pb.TaskAttemptId, log *slog.Logger, outputs []*pb.Pa
 	req := &pb.ReportTaskRequest{WorkerId: w.id, Attempt: id}
 	if err != nil {
 		log.Warn("task failed", "err", err)
-		failure := &pb.TaskFailure{Message: err.Error()}
+		failure := &pb.TaskFailure{Message: sendable(err.Error())}
 		var lost *lostOutput
 		if errors.As(err, &lost) {
 			failure.LostOutput = lost.src
 		}
 		var fatal *fatalError
-		failure.Fatal = errors.As(err, &fatal)
+		var user *udfhost.Failure
+		failure.Fatal = errors.As(err, &fatal) || errors.As(err, &user) && user.Fatal
 		var crash *task.CrashError
 		if errors.As(err, &crash) {
 			failure.FailedRecord = &crash.Record
 		}
 		req.Outcome = &pb.ReportTaskRequest_Failure{Failure: failure}
 	} else {
-		req.Outcome = &pb.ReportTaskRequest_Success{Success: &pb.TaskSuccess{
-			Outputs: outputs, Counters: &pb.Counters{Values: counts},
-		}}
+		req = w.success(id, outputs, counts)
+		if err := checkReport(req); err != nil {
+			return w.report(id, log, nil, nil, err)
+		}
 	}
 	return req
+}
+
+// gRPC refuses a report over 4 MiB, and user code may put its data in one.
+const (
+	maxReport  = 4 << 20 // bytes of a whole report
+	maxMessage = 10_000  // bytes of a failure's message
+)
+
+// success builds the report of an attempt that returned outputs and counts.
+func (w *Worker) success(id *pb.TaskAttemptId, outputs []*pb.PartitionLocation, counts map[string]int64) *pb.ReportTaskRequest {
+	values := make(map[string]int64, len(counts))
+	for name, n := range counts {
+		values[strings.ToValidUTF8(name, "\uFFFD")] += n
+	}
+	return &pb.ReportTaskRequest{WorkerId: w.id, Attempt: id, Outcome: &pb.ReportTaskRequest_Success{
+		Success: &pb.TaskSuccess{Outputs: outputs, Counters: &pb.Counters{Values: values}},
+	}}
+}
+
+// checkReport returns an error if a report of success is too big to send.
+func checkReport(req *pb.ReportTaskRequest) error {
+	if n := proto.Size(req); n > maxReport {
+		return fmt.Errorf("the task's report is %d bytes, over %d: it has %d counters", n, maxReport, len(req.GetSuccess().GetCounters().GetValues()))
+	}
+	return nil
+}
+
+// withReportCheck makes attempt id fail before it commits its output if its
+// report would be too big: afterwards there is no taking the output back, and
+// it would keep the job from running again. outputs are as they will be, but
+// for their sizes, which must not be too small.
+func (w *Worker) withReportCheck(ctx context.Context, id *pb.TaskAttemptId, outputs []*pb.PartitionLocation) context.Context {
+	return task.WithCheck(ctx, func(counts map[string]int64) error {
+		return checkReport(w.success(id, outputs, counts))
+	})
+}
+
+// sendable returns s as gRPC takes it: at most maxMessage bytes, and UTF-8.
+func sendable(s string) string {
+	return strings.ToValidUTF8(s[:min(len(s), maxMessage)], "\uFFFD")
 }
 
 // fetch reads a map output from the worker that holds it, adding the bytes

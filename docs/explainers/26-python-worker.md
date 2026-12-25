@@ -18,6 +18,8 @@ the other ([ADR 0027](../design/0027-python-worker.md)).
 | Metrics | `worker/metrics.py`, `promtext.py` | `go/internal/worker`, `go/internal/promtext` |
 | A map or reduce attempt | `task.py` | `go/internal/task` |
 | Messages to and from Python objects | `wire.py` | `go/internal/wire` |
+| Python job files | `jobfile.py` | the host, `udf.py` |
+| Go job files | `udfhost.py` | `go/internal/jobfile` |
 | Stopping an attempt early | `scope.py` | `context.Context` |
 
 `task.py` is also what Python's local mode runs, so a task in the cluster and
@@ -42,9 +44,12 @@ every thread, while the reducers wait for streams that cannot start.
 ## What it can run
 
 At registration it sends `WorkerInfo.capabilities`: the seven example
-programs, and the codecs whose packages are installed. It lists no job-file
-language and no storage scheme, because it can load no Go source and reads
-only local files. The coordinator gives it no task of a job that needs more.
+programs, Python job files, and the codecs whose packages are installed. With
+`-mr PATH`, the Go `mr` command, it lists Go job files too, and runs their
+functions in a process of `mr` beside it
+([ADR 0029](../design/0029-job-files-in-both-languages.md)). It lists no
+storage scheme, because it reads only local files. The coordinator gives it no
+task of a job that needs more.
 
 ## When something fails
 
@@ -73,9 +78,9 @@ only local files. The coordinator gives it no task of a job that needs more.
 - **Is it as fast as the Go worker?** Nobody has measured it here. The
   interpreter runs every record, so expect it to be much slower. The
   experiments use Go workers only.
-- **Can it run my Python program on the cluster?** Not yet. It runs the
-  example programs, by name. Your own program runs in local mode; sending
-  Python code to workers is part of #38.
+- **Can it run my Python program on the cluster?** Yes, if the program is one
+  file: `mr submit my_job.py OUT IN`. Go workers started with `-python` run it
+  too. [`examples/wordcount.py`](../../examples/wordcount.py) is one.
 - **What if user code hangs?** The heartbeats go on, so the worker counts as
   alive. A backup attempt on another worker can finish the task
   ([explainer 20](20-backup-tasks.md)).

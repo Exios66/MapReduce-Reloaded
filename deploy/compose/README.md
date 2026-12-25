@@ -33,9 +33,14 @@ ports are bound to `127.0.0.1` only.
 - [`python-workers.yaml`](python-workers.yaml): override for a mixed cluster
   (ADR 0027): two Go and two Python workers, in the memory and CPUs of the
   usual four. It adds the service `python-worker`, built from
-  [`python-worker.Dockerfile`](../docker/python-worker.Dockerfile).
+  [`python-worker.Dockerfile`](../docker/python-worker.Dockerfile), which also
+  runs Go job files (ADR 0029).
   Prometheus scrapes both kinds. Not used by `make check` or `make e2e`; see
   [interoperability](../../docs/interop.md).
+- [`python-udf.yaml`](python-udf.yaml): override for Python job files on Go
+  workers (ADR 0029). The usual four Go workers run in the same image as the
+  Python ones, which has Python and both languages' code. It can be layered
+  with `python-workers.yaml`.
 - `monitoring/`: Prometheus configuration and the Grafana dashboard
   for the `monitoring` profile.
 

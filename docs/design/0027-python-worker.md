@@ -31,7 +31,9 @@ the job.
    built-in programs, job-file languages, codecs and storage schemes. The
    coordinator offers a worker no task of a job that needs something else,
    and logs a warning when no registered worker can run a new job. A worker
-   that sends no capabilities, as before this change, is offered every job.
+   that sends no capabilities, as before this change, is offered every job
+   except Python job files, which came later
+   ([ADR 0029](0029-job-files-in-both-languages.md)).
 5. **A Python worker given a job file anyway fails the attempt but not the
    job**, so that a Go worker can still run it under a coordinator that does
    not know capabilities.
@@ -67,6 +69,7 @@ panic is in Go.
 - **Letting unsuitable tasks fail and move on.** Each failure counts towards
   the job's limit, so a mixed cluster would end jobs that its Go workers can
   run.
-- **Python map and reduce functions on Go workers (#38).** Still open. It
-  needs a protocol between the two processes and an answer to which Python
-  packages a worker has; programs written in Python run in local mode.
+- **Python map and reduce functions on Go workers (#38).** They came later,
+  with Python job files ([ADR 0029](0029-job-files-in-both-languages.md)). They
+  need a protocol between the two processes and an answer to which Python
+  packages a worker has.

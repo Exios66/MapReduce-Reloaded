@@ -563,8 +563,8 @@ type JobSpec struct {
 	// Compression for output files, with the same names. Only the "kv" output
 	// format has blocks to compress.
 	OutputCodec string `protobuf:"bytes,13,opt,name=output_codec,json=outputCodec,proto3" json:"output_codec,omitempty"`
-	// Go source of a job file (ADR 0015): package job with Map and Reduce,
-	// and optionally Combine and Partition. When set, workers interpret it
+	// Source of a Go job file: a package job with Map and Reduce, and
+	// optionally Combine and Partition (ADR 0015). When set, workers run it
 	// instead of looking up program, which then only names the job for
 	// display. At most 1 MiB.
 	ProgramSource string `protobuf:"bytes,14,opt,name=program_source,json=programSource,proto3" json:"program_source,omitempty"`
@@ -578,7 +578,12 @@ type JobSpec struct {
 	// disk of the worker that wrote it, as in the paper (§3.3), so a lost
 	// worker's completed map tasks run again; or "storage", under the job's
 	// output directory, where it survives the worker. Empty means "worker".
-	Shuffle       string `protobuf:"bytes,16,opt,name=shuffle,proto3" json:"shuffle,omitempty"`
+	Shuffle string `protobuf:"bytes,16,opt,name=shuffle,proto3" json:"shuffle,omitempty"`
+	// Source of a Python job file: a module with a Program named program (ADR
+	// 0029). It takes the place of program_source, and program must then end in
+	// ".py". So a coordinator or worker from before this field sees a program
+	// that it does not know, and never takes the file for Go.
+	PythonSource  string `protobuf:"bytes,17,opt,name=python_source,json=pythonSource,proto3" json:"python_source,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -725,6 +730,13 @@ func (x *JobSpec) GetShuffle() string {
 	return ""
 }
 
+func (x *JobSpec) GetPythonSource() string {
+	if x != nil {
+		return x.PythonSource
+	}
+	return ""
+}
+
 // Identity and capabilities of a worker.
 type WorkerInfo struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -736,8 +748,8 @@ type WorkerInfo struct {
 	Zone string `protobuf:"bytes,3,opt,name=zone,proto3" json:"zone,omitempty"`
 	// Number of tasks the worker can run at the same time.
 	Slots uint32 `protobuf:"varint,4,opt,name=slots,proto3" json:"slots,omitempty"`
-	// What the worker can run (ADR 0027). Unset means every job, as for the
-	// workers that predate the field.
+	// What the worker can run (ADR 0027). Unset, as for the workers that
+	// predate the field, means every job but those with a Python job file.
 	Capabilities  *WorkerCapabilities `protobuf:"bytes,5,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -814,7 +826,8 @@ type WorkerCapabilities struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Names of the built-in programs it has, e.g. "wordcount".
 	Programs []string `protobuf:"bytes,1,rep,name=programs,proto3" json:"programs,omitempty"`
-	// Languages of the job files it can load (JobSpec.program_source): "go".
+	// Languages of the job files it can load: "go" (JobSpec.program_source),
+	// "python" (python_source).
 	JobFileLanguages []string `protobuf:"bytes,2,rep,name=job_file_languages,json=jobFileLanguages,proto3" json:"job_file_languages,omitempty"`
 	// Compression codecs it can read and write, e.g. "zstd". "none" is
 	// implied.
@@ -912,7 +925,7 @@ const file_mapreduce_v1_types_proto_rawDesc = "" +
 	"\x06values\x18\x01 \x03(\v2\".mapreduce.v1.Counters.ValuesEntryR\x06values\x1a9\n" +
 	"\vValuesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\xae\x05\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\xd3\x05\n" +
 	"\aJobSpec\x12\x18\n" +
 	"\aprogram\x18\x01 \x01(\tR\aprogram\x12\x16\n" +
 	"\x06inputs\x18\x02 \x03(\tR\x06inputs\x12\x16\n" +
@@ -930,7 +943,8 @@ const file_mapreduce_v1_types_proto_rawDesc = "" +
 	"\foutput_codec\x18\r \x01(\tR\voutputCodec\x12%\n" +
 	"\x0eprogram_source\x18\x0e \x01(\tR\rprogramSource\x12\"\n" +
 	"\rnum_map_tasks\x18\x0f \x01(\rR\vnumMapTasks\x12\x18\n" +
-	"\ashuffle\x18\x10 \x01(\tR\ashuffle\x1a9\n" +
+	"\ashuffle\x18\x10 \x01(\tR\ashuffle\x12#\n" +
+	"\rpython_source\x18\x11 \x01(\tR\fpythonSource\x1a9\n" +
 	"\vParamsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\x16\n" +

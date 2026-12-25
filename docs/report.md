@@ -272,11 +272,10 @@ checking claims instead of trusting them.
 
 ## Future work
 
-Kept open as `[stretch]` issues:
+Python functions on Go workers (#38,
+[ADR 0029](design/0029-job-files-in-both-languages.md)) were built after the
+evaluation, which ran without them. Kept open as `[stretch]` issues:
 
-- **Python functions on Go workers (#38).** Python has a coordinator and a
-  worker that mix with the Go ones ([interoperability](interop.md)), but a
-  program written in Python runs in local mode only.
 - **Modern extensions (#44–#55):** measuring the durable shuffle against the
   paper's (built as `mr submit -shuffle storage`, #43,
   [ADR 0026](design/0026-durable-shuffle.md)),
