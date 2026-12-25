@@ -60,10 +60,15 @@ Counters, side files and log lines travel in the same messages.
   Go worker kills only the process it started.
 - An older coordinator refuses Python job files, and one that finds such a job
   in its log keeps it waiting. It can be cancelled there, and goes on under a
-  newer coordinator.
+  newer coordinator. But a worker from before
+  [ADR 0027](0027-python-worker.md) may be given the job there, and fail
+  it for good. So let Python jobs finish, or cancel them, before going back.
 - A reducer in a host cannot write one record of more than 64 MiB, which one
   inside a worker can with text output. The job fails and says so. The record
   is not skipped as a bad one.
+- A host shares its worker's memory limit. The limits on a record and on a
+  reply bound one message, which takes several times its size in the two
+  processes together, so very large records need workers with memory to spare.
 - A job file may import only what its worker has: the standard library, and
   for Python also the packages installed beside `mapreduce_reloaded`.
 - It costs time. In one container with 4 vCPUs, word count over 64 MiB (13.7
