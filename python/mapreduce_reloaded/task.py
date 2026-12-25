@@ -189,8 +189,8 @@ def run_map(
             a.ctx.count(MAP_OUTPUT_BYTES, sizes[-1])
         if host is not None:
             host.close()  # now, as the attempt may be cancelled while it exits
-        scope.check()  # a cancel during the last write commits nothing
         check(a.counts)
+        scope.check()  # a cancel during the last write commits nothing
     return sizes, dict(a.counts)
 
 
@@ -244,8 +244,8 @@ def run_reduce(
                 finally:
                     source.check()
         source.check()
-        scope.check()  # a cancel during the last group commits nothing
         check(a.counts)
+        scope.check()  # a cancel during the last group commits nothing
     return dict(a.counts)
 
 

@@ -62,7 +62,8 @@ Counters, side files and log lines travel in the same messages.
   in its log keeps it waiting. It can be cancelled there, and goes on under a
   newer coordinator.
 - A reducer in a host cannot write one record of more than 64 MiB, which one
-  inside a worker can with text output.
+  inside a worker can with text output. The job fails and says so. The record
+  is not skipped as a bad one.
 - A job file may import only what its worker has: the standard library, and
   for Python also the packages installed beside `mapreduce_reloaded`.
 - It costs time. In one container with 4 vCPUs, word count over 64 MiB (13.7

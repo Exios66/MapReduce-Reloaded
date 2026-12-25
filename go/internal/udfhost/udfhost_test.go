@@ -425,9 +425,14 @@ func TestWhatOneRecordMaySend(t *testing.T) {
 	if _, err = run(fmt.Sprintf(`ctx.Logger().Info(strings.Repeat("x", %d)); panic("boom")`, big)); err == nil || err.Error() != "panic: boom" {
 		t.Errorf("a big log before a panic: %v", err)
 	}
+	// Too big a pair names no record, which would then be skipped and leave
+	// the output without it. The mapper may ignore what Emit returns.
+	var f *Failure
+	if _, err := run(fmt.Sprintf(`out.Emit(key, make([]byte, %d))`, testPair)); !errors.As(err, &f) || f.Record != nil || !strings.Contains(f.Message, "the most is 1048576") {
+		t.Errorf("a big pair: %v", err)
+	}
 	for code, want := range map[string]string{
-		fmt.Sprintf(`out.Emit(key, make([]byte, %d))`, testPair): "the most is 1048576",
-		fmt.Sprintf(`panic(strings.Repeat("x", %d))`, big):       "panic: xxx",
+		fmt.Sprintf(`panic(strings.Repeat("x", %d))`, big): "panic: xxx",
 	} {
 		_, err := run(code)
 		var f *Failure

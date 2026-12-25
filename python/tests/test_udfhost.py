@@ -335,15 +335,15 @@ def test_a_cancel_ends_user_code():
 def test_a_cancel_ends_a_host_that_a_script_started(tmp_path):
     """Its end alone would leave the host with the worker's pipes, and the
     worker waiting."""
-    pid = tmp_path / "pid"
-    source = JOB.replace(
-        'ctx.count("lines")', f"import os, time; open({str(pid)!r}, 'w').write(str(os.getpid()))"
-    ).replace("for w in", "time.sleep(60)\n    for w in")
+    alive = tmp_path / "alive"  # which grows while the host runs
+    code = f"import time\n    with open({str(alive)!r}, 'ab', 0) as f:\n"
+    code += "        while f.write(b'.'): time.sleep(0.01)"
+    source = JOB.replace('ctx.count("lines")', code)
     scope, began = Scope(), time.monotonic()
     command = ["sh", "-c", '"$@"; exit $?', "sh", *HOST]
 
     def cancel():
-        while not (pid.exists() and pid.read_text()) and time.monotonic() - began < 30:
+        while not alive.exists() and time.monotonic() - began < 30:
             time.sleep(0.005)
         scope.cancel()
 
@@ -352,13 +352,9 @@ def test_a_cancel_ends_a_host_that_a_script_started(tmp_path):
         with opened(source, command, scope) as host:
             list(host.call(udfhost.MAP, [(b"", b"")]))
     assert time.monotonic() - began < 30
-    for _ in range(200):  # it may take a while to be gone
-        try:
-            os.kill(int(pid.read_text()), 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.01)
-    pytest.fail("the host still runs")
+    size = alive.stat().st_size
+    time.sleep(0.5)
+    assert alive.stat().st_size == size
 
 
 def test_close_does_not_wait_for_what_user_code_left_running(monkeypatch):

@@ -616,14 +616,20 @@ def test_too_many_counters_fail_the_task(scripted, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("kind", ["map", "reduce"])
-def test_too_many_counters_commit_nothing(scripted, monkeypatch, tmp_path, kind):
+@pytest.mark.parametrize(
+    "names",
+    # Far too many; and so few too many that only the whole report is too big.
+    [[f"{i}-word" for i in range(400_000)], ["x" * 3_999_960]],
+    ids=["many", "just too many"],
+)
+def test_too_many_counters_commit_nothing(scripted, monkeypatch, tmp_path, kind, names):
     """What a failed attempt left would keep the job from running again."""
 
     @mapper
     def counts(ctx, key, value):
         ctx.side_output("side").write(key)
-        for i in range(400_000):
-            ctx.count(f"{i}-word")
+        for name in names:
+            ctx.count(name)
         yield value, b""
 
     @reducer
@@ -634,7 +640,8 @@ def test_too_many_counters_commit_nothing(scripted, monkeypatch, tmp_path, kind)
     path, out = tmp_path / "in", tmp_path / "out"
     path.write_text("a")
     task.setup(str(out))
-    m = map_task(program="counts", output=f"file://{out}")
+    # Where each partition is, is part of a map task's report.
+    m = map_task(program="counts", output=f"file://{out}", num_reduce_tasks=50)
     if kind == "map":
         m.map_task.split.uri = f"file://{path}"
     else:

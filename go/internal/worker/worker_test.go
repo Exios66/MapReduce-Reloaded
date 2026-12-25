@@ -78,35 +78,51 @@ func TestReportCanBeSent(t *testing.T) {
 // An attempt with too many counters to report fails before it commits its
 // output, which would keep the job from running again.
 func TestTooManyCountersCommitNothing(t *testing.T) {
+	// Far too many; and so few too many that only the whole report is too big.
+	for name, count := range map[string]string{
+		"many": `
+	for i := 0; i < 400000; i++ {
+		ctx.Count(strconv.Itoa(i)+"-word", 1)
+	}`,
+		"just too many": `
+	ctx.Count(strings.Repeat("x", 3999960)+strconv.Itoa(1), 1)`,
+	} {
+		t.Run(name, func(t *testing.T) { tooManyCounters(t, count) })
+	}
+}
+
+func tooManyCounters(t *testing.T, count string) {
 	dir := t.TempDir()
 	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
 	if err := errors.Join(os.WriteFile(in, []byte("a\n"), 0o644), task.Setup(t.Context(), out)); err != nil {
 		t.Fatal(err)
 	}
-	const count = `
+	count = `
 	f, err := ctx.SideOutput("side")
 	if err != nil {
 		return err
 	}
-	for i := 0; i < 400000; i++ {
-		ctx.Count(strconv.Itoa(i)+"-word", 1)
-	}
+` + count + `
 	_, err = f.Write(key)
 	return err
 }
 `
+	const partitions = 500 // whose places are part of a map task's report
 	job := &pb.JobSpec{
-		Program: "x.go", Inputs: []string{in}, Output: out, NumReduceTasks: 1,
+		Program: "x.go", Inputs: []string{in}, Output: out, NumReduceTasks: partitions,
 		ProgramSource: `package job
 
 import (
 	"strconv"
+	"strings"
 
 	"mapreduce/api"
 )
 
 func Map(ctx api.Context, key, value []byte, emit api.Emitter) error {` + count + `
-func Reduce(ctx api.Context, key []byte, values func(yield func([]byte) bool), emit api.Emitter) error {` + count,
+func Reduce(ctx api.Context, key []byte, values func(yield func([]byte) bool), emit api.Emitter) error {` + count + `
+var _ = strings.Repeat
+`,
 	}
 	attempt := func(kind pb.TaskKind) *pb.TaskAttemptId {
 		return &pb.TaskAttemptId{Task: &pb.TaskId{JobId: "job-1", Kind: kind}}
@@ -120,7 +136,8 @@ func Reduce(ctx api.Context, key []byte, values func(yield func([]byte) bool), e
 	if err := errors.Join(kvs.Write([]byte("a"), nil), kvs.Close(), f.Close()); err != nil {
 		t.Fatal(err)
 	}
-	w, log := New(nil, filepath.Join(dir, "work"), &pb.WorkerInfo{}), slog.New(slog.DiscardHandler)
+	w, log := New(nil, filepath.Join(dir, "work"), &pb.WorkerInfo{ShuffleAddress: "w1:1"}), slog.New(slog.DiscardHandler)
+	w.id = "r1-w1"
 	_, _, mapErr := w.runMap(t.Context(), &pb.MapTask{Attempt: attempt(pb.TaskKind_TASK_KIND_MAP), Job: job, Split: &pb.InputSplit{Uri: in, Length: 2}}, log, nil)
 	_, reduceErr := w.runReduce(t.Context(), &pb.ReduceTask{Attempt: attempt(pb.TaskKind_TASK_KIND_REDUCE), Job: job, Sources: []*pb.PartitionLocation{{Uri: mapOutput}}}, log, nil)
 	for _, err := range []error{mapErr, reduceErr} {

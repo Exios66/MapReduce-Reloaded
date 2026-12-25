@@ -282,14 +282,16 @@ def test_a_machines_error_at_load_is_not_fatal(error):
 @pytest.mark.parametrize(
     "code, why, record",
     [
-        ("yield w, bytes(1000)", "a key and its value have 1001 bytes; the most is 1000", 0),
+        ("yield w, bytes(1000)", "a key and its value have 1001 bytes; the most is 1000", None),
         ("ctx.logger.info('x' * 3000)", "sent too much at once: a message of 30", None),
         ("ctx.logger.info('x' * 3000); raise KeyError('boom')", "KeyError: 'boom'", 0),
         ("raise KeyError('x' * 10**6)", "KeyError: 'xxx", 0),
     ],
 )
 def test_what_is_too_much_for_a_reply_fails_the_attempt(monkeypatch, code, why, record):
-    """The worker takes no longer a reply: it would have to make room for it."""
+    """The worker takes no longer a reply: it would have to make room for it.
+    The limits blame no record, which would then be skipped, and leave the
+    output without it."""
     monkeypatch.setattr(udf, "MAX_PAIR", 1000)
     monkeypatch.setattr(udf, "MAX_REPLY", 2000)
     monkeypatch.setattr(udf, "MAX_FAILURE", 1000)
@@ -299,6 +301,14 @@ def test_what_is_too_much_for_a_reply_fails_the_attempt(monkeypatch, code, why, 
     assert status == 1 and why in got.failure.message
     assert len(got.failure.message) <= 1000
     assert (got.failure.record if got.failure.HasField("record") else None) == record
+
+
+def test_too_long_an_error_at_load_is_cut_short(monkeypatch):
+    monkeypatch.setattr(udf, "MAX_REPLY", 2000)
+    monkeypatch.setattr(udf, "MAX_FAILURE", 1000)
+    got, status = host(start("raise ValueError('x' * 3000)"))
+    assert status == 1 and got[0].failure.fatal
+    assert got[0].failure.message.startswith("job.py: job file: ValueError: xxx")
 
 
 def test_a_path_need_not_be_utf_8():

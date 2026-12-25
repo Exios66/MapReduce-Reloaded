@@ -155,6 +155,7 @@ class _Host:
                 reply = self._run(req.call)
         except _Failed as e:
             # Its output is no use now, but its log says how it came to fail.
+            e.failure.message = e.failure.message[:MAX_FAILURE]
             try:
                 self._send(udf_pb2.UdfReply(failure=e.failure, logs=self._pending.logs))
             except _Failed:  # the log is too much
@@ -273,7 +274,7 @@ def _fail(e: BaseException, record: int | None = None) -> NoReturn:
         raise e
     if isinstance(e, (OSError, MemoryError, KeyboardInterrupt)):
         record = None
-    message = f"{type(e).__name__}: {e}"[:MAX_FAILURE] if str(e) else type(e).__name__
+    message = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
     raise _Failed(udf_pb2.UdfFailure(message=_text(message), record=record)) from e
 
 
@@ -294,7 +295,10 @@ class _Output:
 
     def add(self, key: bytes, value: bytes) -> None:
         if (n := len(key) + len(value)) > MAX_PAIR:
-            raise ValueError(f"a key and its value have {n} bytes; the most is {MAX_PAIR}")
+            # Not an error of this record, which would then be skipped, and
+            # leave the output without it.
+            why = f"a key and its value have {n} bytes; the most is {MAX_PAIR}"
+            raise _Failed(udf_pb2.UdfFailure(message=why))
         self._keys.append(key)
         self._values.append(value)
         self._size += len(key) + len(value) + PAIR_BYTES

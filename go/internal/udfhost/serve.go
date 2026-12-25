@@ -309,12 +309,15 @@ func (o *output) Emit(key, value []byte) error {
 	if o.only && !bytes.Equal(o.key, key) {
 		return fmt.Errorf("combiner emitted key %q while combining %q", key, o.key)
 	}
-	if n := len(key) + len(value); n > maxPair { // a panic, as the mapper may ignore an error
-		panic(fmt.Sprintf("a key and its value have %d bytes; the most is %d", n, maxPair))
+	if n := len(key) + len(value); n > maxPair {
+		// Not a crash on this record, which would then be skipped, and leave
+		// the output without it. Nor may the mapper ignore it.
+		o.s.broken = &Failure{Message: fmt.Sprintf("a key and its value have %d bytes; the most is %d", n, maxPair)}
+		return o.s.broken
 	}
 	if o.partitioner != nil {
 		p := o.partitioner.Partition(key, o.s.r)
-		if p >= o.s.r { // a panic, as above
+		if p >= o.s.r { // a panic, as the mapper may ignore an error
 			panic(fmt.Sprintf("the partitioner returned %d; there are %d partitions", p, o.s.r))
 		}
 		o.r.Partitions = append(o.r.Partitions, p)

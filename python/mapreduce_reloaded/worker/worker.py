@@ -227,10 +227,17 @@ class Worker:
         threading.Thread(target=run, daemon=True).start()
 
     def run_map(
-        self, m: coordinator_pb2.MapTask, scope: Scope, log, progress: Callable[[float], None]
+        self,
+        m: coordinator_pb2.MapTask,
+        scope: Scope,
+        log,
+        progress: Callable[[float], None],
+        check: Callable[[coordinator_pb2.TaskSuccess], None],
     ) -> coordinator_pb2.TaskSuccess:
         """Runs a map task, and returns where its output partitions are. Calls
-        progress with the fraction of the split read."""
+        progress with the fraction of the split read. Before it commits its
+        output it passes check what it will return, but for the partitions'
+        sizes, which are then the largest there can be."""
         spec, id = self._job_spec(m.job), wire.task_id(m.attempt)
         job = m.attempt.task.job_id
         dir = os.path.join(self._work_dir, job)
@@ -239,6 +246,20 @@ class Worker:
         stored = m.job.shuffle == wire.SHUFFLE_STORAGE
         if stored:
             address, name = "", partial(task.stored_map_output, spec.output, job, id)
+        outputs = [
+            types_pb2.PartitionLocation(
+                map_index=id.index,
+                partition=r,
+                size_bytes=2**64 - 1,  # until it is known
+                worker_address=address,
+                uri="" if address else wire.uri(name(r)),
+            )
+            for r in range(spec.r)
+        ]
+
+        def success(counts: dict[str, int]) -> coordinator_pb2.TaskSuccess:
+            return coordinator_pb2.TaskSuccess(outputs=outputs, counters={"values": counts})
+
         sizes, counts = task.run_map(
             spec,
             id,
@@ -247,32 +268,29 @@ class Worker:
             job=job if stored else None,
             skip=m.skip_records,
             scope=scope,
-            check=check_counters,
+            check=lambda counts: check(success(counts)),
             progress=progress,
             logger=log,
         )
-        outputs = [
-            types_pb2.PartitionLocation(
-                map_index=id.index,
-                partition=r,
-                size_bytes=size,
-                worker_address=address,
-                uri="" if address else wire.uri(name(r)),
-            )
-            for r, size in enumerate(sizes)
-        ]
-        success = coordinator_pb2.TaskSuccess(outputs=outputs, counters={"values": counts})
+        for output, size in zip(outputs, sizes, strict=True):
+            output.size_bytes = size
         self.stats.add("map_output_bytes", sum(sizes))
         # Not below 0: a user program may count on a framework name too.
         self.stats.add("map_input_bytes", max(0, counts[task.MAP_INPUT_BYTES]))
-        return success
+        return success(counts)
 
     def run_reduce(
-        self, m: coordinator_pb2.ReduceTask, scope: Scope, log, progress: Callable[[float], None]
+        self,
+        m: coordinator_pb2.ReduceTask,
+        scope: Scope,
+        log,
+        progress: Callable[[float], None],
+        check: Callable[[coordinator_pb2.TaskSuccess], None],
     ) -> coordinator_pb2.TaskSuccess:
         """Runs a reduce task over the map outputs it lists. Calls progress
         with the fraction of their bytes read. The merge fetches and reduces in
-        one pass, so the bytes read measure the whole task."""
+        one pass, so the bytes read measure the whole task. Before it commits
+        its output it passes check what it will return."""
         spec, id = self._job_spec(m.job), wire.task_id(m.attempt)
         total, read = sum(src.size_bytes for src in m.sources), 0
 
@@ -281,6 +299,9 @@ class Worker:
             read += n
             if total:
                 progress(read / total)
+
+        def success(counts: dict[str, int]) -> coordinator_pb2.TaskSuccess:
+            return coordinator_pb2.TaskSuccess(counters={"values": counts})
 
         with ExitStack() as stack:
             job = m.attempt.task.job_id
@@ -294,12 +315,11 @@ class Worker:
                 sources,
                 skip=m.skip_records,
                 scope=scope,
-                check=check_counters,
+                check=lambda counts: check(success(counts)),
                 logger=log,
             )
-        success = coordinator_pb2.TaskSuccess(counters={"values": counts})
         self.stats.add("reduce_output_bytes", max(0, counts.get(task.REDUCE_OUTPUT_BYTES, 0)))
-        return success
+        return success(counts)
 
     def _job_spec(self, m: types_pb2.JobSpec):
         try:
@@ -447,13 +467,25 @@ class _Session:
         log = logging.LoggerAdapter(_log, attrs(worker=self._id, job=t.job_id, task=name))
         log.info("task started")
         report = coordinator_pb2.ReportTaskRequest(worker_id=self._id, attempt=m.attempt)
+
+        def check(success: coordinator_pb2.TaskSuccess) -> None:
+            """Raises ValueError if the report would be too big. The attempt
+            checks that before it commits its output: afterwards there is no
+            taking it back, and it would keep the job from running again."""
+            whole = coordinator_pb2.ReportTaskRequest(
+                worker_id=self._id, attempt=m.attempt, success=success
+            )
+            if (n := whole.ByteSize()) > MAX_REPORT:
+                why = f"over {MAX_REPORT}: it has {len(success.counters.values)} counters"
+                raise ValueError(f"the task's report is {n} bytes, {why}")
+
         began, scope = time.monotonic(), Scope(self._scope)
         self._current.start(m.attempt, scope)
         err: BaseException | None = None
         try:
             with self._worker.stats.running(kind):
-                report.success.CopyFrom(run(m, scope, log, self._current.advance))
-                check_report(report, len(report.success.counters.values))
+                done = run(m, scope, log, self._current.advance, check)
+                report.success.CopyFrom(done)
         except BaseException as e:  # user code may raise anything, even SystemExit
             err = e
         stopped = self._current.end()
@@ -493,19 +525,6 @@ class _Session:
             self._current.stop(resp.cancel)
             if resp.HasField("active_jobs"):
                 self._worker.prune(list(resp.active_jobs.job_ids), sent)
-
-
-def check_counters(counts: dict[str, int]) -> None:
-    """Raises ValueError if counts alone are too big to report. The attempt
-    checks that before it commits its output, which a report that comes too
-    late could not take back."""
-    check_report(coordinator_pb2.TaskSuccess(counters={"values": counts}), len(counts))
-
-
-def check_report(m, counters: int) -> None:
-    if (n := m.ByteSize()) > MAX_REPORT:
-        why = f"over {MAX_REPORT}: it has {counters} counters"
-        raise ValueError(f"the task's report is {n} bytes, {why}")
 
 
 def failure(e: BaseException) -> coordinator_pb2.TaskFailure:

@@ -391,7 +391,7 @@ func (w *Worker) runMap(ctx context.Context, m *pb.MapTask, log *slog.Logger, pr
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, nil, err
 	}
-	ctx = task.WithCheck(task.WithProgress(ctx, progress), checkCounters)
+	ctx = task.WithProgress(ctx, progress)
 	addr, name := w.info.GetShuffleAddress(), func(r int) string { return task.MapOutput(dir, int(id.Index), r) }
 	run := func() ([]int64, map[string]int64, error) {
 		return task.Map(ctx, spec, id, split, dir, m.GetSkipRecords(), log)
@@ -403,14 +403,10 @@ func (w *Worker) runMap(ctx context.Context, m *pb.MapTask, log *slog.Logger, pr
 			return task.MapToStorage(ctx, spec, job, id, split, dir, m.GetSkipRecords(), log)
 		}
 	}
-	sizes, counts, err := run()
-	if err != nil {
-		return nil, nil, err
-	}
-	locations := make([]*pb.PartitionLocation, len(sizes))
-	for r, size := range sizes {
+	locations := make([]*pb.PartitionLocation, spec.R)
+	for r := range locations {
 		loc := &pb.PartitionLocation{
-			MapIndex: id.Index, Partition: uint32(r), SizeBytes: uint64(size),
+			MapIndex: id.Index, Partition: uint32(r), SizeBytes: math.MaxUint64, // until it is known
 			WorkerAddress: addr,
 		}
 		if addr == "" {
@@ -419,6 +415,14 @@ func (w *Worker) runMap(ctx context.Context, m *pb.MapTask, log *slog.Logger, pr
 			}
 		}
 		locations[r] = loc
+	}
+	ctx = w.withReportCheck(ctx, m.GetAttempt(), locations)
+	sizes, counts, err := run()
+	if err != nil {
+		return nil, nil, err
+	}
+	for r, size := range sizes {
+		locations[r].SizeBytes = uint64(size)
 		w.stats.mapOutputBytes.Add(uint64(size))
 	}
 	// Clamped: a user program may count on a framework name too.
@@ -449,7 +453,7 @@ func (w *Worker) runReduce(ctx context.Context, m *pb.ReduceTask, log *slog.Logg
 		defer func() { err = errors.Join(err, r.Close()) }()
 		sources[i] = checked(kv.NewReader(read.wrap(r)), src)
 	}
-	if counts, err = task.Reduce(task.WithCheck(ctx, checkCounters), spec, id, sources, m.GetSkipRecords(), log); err == nil {
+	if counts, err = task.Reduce(w.withReportCheck(ctx, m.GetAttempt(), nil), spec, id, sources, m.GetSkipRecords(), log); err == nil {
 		w.stats.outputBytes.Add(uint64(max(0, counts[task.ReduceOutputBytes])))
 	}
 	return counts, err
@@ -538,8 +542,8 @@ func (w *Worker) report(id *pb.TaskAttemptId, log *slog.Logger, outputs []*pb.Pa
 		}
 		req.Outcome = &pb.ReportTaskRequest_Failure{Failure: failure}
 	} else {
-		req.Outcome = &pb.ReportTaskRequest_Success{Success: &pb.TaskSuccess{Outputs: outputs, Counters: counters(counts)}}
-		if err := checkReport(req, len(counts)); err != nil {
+		req = w.success(id, outputs, counts)
+		if err := checkReport(req); err != nil {
 			return w.report(id, log, nil, nil, err)
 		}
 	}
@@ -552,25 +556,33 @@ const (
 	maxMessage = 10_000    // bytes of a failure's message
 )
 
-// counters returns counts as a report carries them.
-func counters(counts map[string]int64) *pb.Counters {
+// success builds the report of an attempt that returned outputs and counts.
+func (w *Worker) success(id *pb.TaskAttemptId, outputs []*pb.PartitionLocation, counts map[string]int64) *pb.ReportTaskRequest {
 	values := make(map[string]int64, len(counts))
 	for name, n := range counts {
 		values[strings.ToValidUTF8(name, "\uFFFD")] += n
 	}
-	return &pb.Counters{Values: values}
+	return &pb.ReportTaskRequest{WorkerId: w.id, Attempt: id, Outcome: &pb.ReportTaskRequest_Success{
+		Success: &pb.TaskSuccess{Outputs: outputs, Counters: &pb.Counters{Values: values}},
+	}}
 }
 
-// checkCounters returns an error if counts alone are too big to report. The
-// attempt checks that before it commits its output, which a report that comes
-// too late could not take back.
-func checkCounters(counts map[string]int64) error { return checkReport(counters(counts), len(counts)) }
-
-func checkReport(m proto.Message, counters int) error {
-	if n := proto.Size(m); n > maxReport {
-		return fmt.Errorf("the task's report is %d bytes, over %d: it has %d counters", n, maxReport, counters)
+// checkReport returns an error if a report of success is too big to send.
+func checkReport(req *pb.ReportTaskRequest) error {
+	if n := proto.Size(req); n > maxReport {
+		return fmt.Errorf("the task's report is %d bytes, over %d: it has %d counters", n, maxReport, len(req.GetSuccess().GetCounters().GetValues()))
 	}
 	return nil
+}
+
+// withReportCheck makes attempt id fail before it commits its output if its
+// report would be too big: afterwards there is no taking the output back, and
+// it would keep the job from running again. outputs are as they will be, but
+// for their sizes, which must not be too small.
+func (w *Worker) withReportCheck(ctx context.Context, id *pb.TaskAttemptId, outputs []*pb.PartitionLocation) context.Context {
+	return task.WithCheck(ctx, func(counts map[string]int64) error {
+		return checkReport(w.success(id, outputs, counts))
+	})
 }
 
 // sendable returns s as gRPC takes it: at most maxMessage bytes, and UTF-8.

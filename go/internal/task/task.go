@@ -464,11 +464,12 @@ func newContext(ctx context.Context, spec api.JobSpec, id api.TaskID, skip []uin
 // done returns why the attempt may not commit its work, or nil: it was
 // cancelled, or its counters fail the check of WithCheck.
 func (c *taskContext) done() error {
-	check, _ := c.ctx.Value(checkKey{}).(func(map[string]int64) error)
-	if err := c.ctx.Err(); err != nil || check == nil {
-		return err
+	if check, ok := c.ctx.Value(checkKey{}).(func(map[string]int64) error); ok {
+		if err := check(c.counts); err != nil {
+			return err
+		}
 	}
-	return check(c.counts)
+	return c.ctx.Err()
 }
 
 // skipped reports whether to skip record n, and if so counts it.
