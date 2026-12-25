@@ -15,7 +15,6 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from functools import partial
-from types import MappingProxyType
 from typing import BinaryIO
 
 import grpc
@@ -65,15 +64,13 @@ _REGISTER_AGAIN = frozenset(
 )
 
 
-def capabilities(
-    programs: Mapping[str, Program], hosts: Mapping[str, Sequence[str]] = MappingProxyType({})
-) -> types_pb2.WorkerCapabilities:
+def capabilities(programs: Mapping[str, Program], go: bool = False) -> types_pb2.WorkerCapabilities:
     """Says what a worker with programs can run, for WorkerInfo (ADR 0027):
-    job files in Python and in the languages of hosts, nothing that is not a
+    job files in Python and, if go, in Go, nothing that is not a
     local file, and only the codecs whose packages are installed."""
     return types_pb2.WorkerCapabilities(
         programs=sorted(programs),
-        job_file_languages=sorted({wire.PYTHON, *hosts}),
+        job_file_languages=[wire.GO, wire.PYTHON] if go else [wire.PYTHON],
         codecs=kv.available_codecs(),
     )
 
@@ -108,8 +105,8 @@ class Worker:
     If info.shuffle_address is set, the caller serves work_dir there with a
     shuffle.Server; otherwise every worker must share work_dir.
 
-    programs are the programs it can run, by name, and hosts the commands that
-    run job files in other languages, by language (ADR 0029). It takes no task while
+    programs are the programs it can run, by name, and go_host the command that
+    runs Go job files, if any (ADR 0029). It takes no task while
     work_dir's file system has under min_free bytes free, as free_bytes tells
     it, asking again every disk_poll seconds. keep_ended_jobs keeps the map
     output of jobs that have ended, for tests and debugging."""
@@ -121,7 +118,7 @@ class Worker:
         info: types_pb2.WorkerInfo,
         *,
         programs: Mapping[str, Program] | None = None,
-        hosts: Mapping[str, Sequence[str]] = MappingProxyType({}),
+        go_host: Sequence[str] = (),
         min_free: int = 0,
         keep_ended_jobs: bool = False,
         free_bytes: Callable[[str], int] = free_bytes,
@@ -129,7 +126,7 @@ class Worker:
     ):
         self._coordinator, self._work_dir, self._info = coordinator, work_dir, info
         self._programs = examples.programs() if programs is None else programs
-        self._hosts = hosts
+        self._go_host = go_host
         self._min_free, self._free_bytes, self._disk_poll = min_free, free_bytes, disk_poll
         self.keep_ended_jobs = keep_ended_jobs
         self.stats = Stats()
@@ -302,7 +299,7 @@ class Worker:
 
     def _job_spec(self, m: types_pb2.JobSpec):
         try:
-            return wire.job_spec(m, self._programs, self._hosts)
+            return wire.job_spec(m, self._programs, self._go_host)
         except ValueError as e:
             raise Fatal(str(e)) from e
 

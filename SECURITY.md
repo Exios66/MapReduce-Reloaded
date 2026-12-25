@@ -39,9 +39,11 @@ want it.
   page and `/metrics`) and `worker -listen` (`:7071`, which serves map
   output) are meant for a private network. Bind them to a private address
   or put them behind a firewall.
-- **Job files run with the worker's rights.** A job file is interpreted with
-  the whole standard library, and the interpreter is not a sandbox
-  ([ADR 0015](docs/design/0015-user-job-files.md)). Anyone who can submit a
+- **Job files run with the worker's rights.** A job file, in Go or
+  Python, may use the whole standard library, and neither the interpreter nor
+  the process it may run in is a sandbox
+  ([ADR 0015](docs/design/0015-user-job-files.md),
+  [ADR 0029](docs/design/0029-job-files-in-both-languages.md)). Anyone who can submit a
   job can run code as the worker's user.
 
 mTLS between components and authenticated job submission are planned as a

@@ -166,7 +166,7 @@ Notes on the table:
 
 ### Override files
 
-Four small files in `deploy/compose/` change a few settings and are merged
+Five small files in `deploy/compose/` change a few settings and are merged
 over `compose.yaml` with another `-f`:
 
 - [`backups-off.yaml`](../deploy/compose/backups-off.yaml) starts the
@@ -179,6 +179,9 @@ over `compose.yaml` with another `-f`:
 - [`python-workers.yaml`](../deploy/compose/python-workers.yaml) replaces two
   of the four Go workers with a second service, `python-worker`, which has an
   image of its own ([interoperability](interop.md#run-a-mixed-cluster)).
+- [`python-udf.yaml`](../deploy/compose/python-udf.yaml) runs the Go workers in
+  an image that has Python, for Python job files
+  ([ADR 0029](design/0029-job-files-in-both-languages.md)).
 
 A merge replaces a key's value, so the first two repeat the coordinator's
 whole `command`. `make check` and `make e2e` use none of them.

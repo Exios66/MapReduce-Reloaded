@@ -67,8 +67,8 @@ Stated where they apply, collected here:
   ([ADR 0019](design/0019-late-speculation.md)) and measured only by E7:
   on workers of mixed speeds it matches the paper's rule with fewer
   backups, but the two times overlap.
-- **The Python worker runs fewer jobs than the Go one**: the example programs
-  over local files, with no job files and no S3
+- **The Python worker runs fewer jobs than the Go one**: the
+  example programs and job files, over local files with no S3
   ([interoperability](interop.md#what-each-side-can-run)).
 - **The storage shuffle's cost is not measured**; the default is the paper's
   design ([ADR 0026](design/0026-durable-shuffle.md)).

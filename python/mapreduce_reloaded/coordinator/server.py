@@ -418,13 +418,14 @@ def locality(split: types_pb2.InputSplit, w: types_pb2.WorkerInfo | None) -> int
 
 def missing(w: types_pb2.WorkerInfo | None, job: types_pb2.JobSpec) -> str:
     """Names the first thing job needs that worker w lacks, or returns "" if
-    w can run it. A worker that sends no capabilities can run every job (ADR
-    0027)."""
+    w can run it. A worker that sends no capabilities is older than they are.
+    It can run every job (ADR 0027) but one whose job file is not in Go, which
+    it would take for Go (ADR 0029)."""
+    language = job.program_language or GO
     if w is None or not w.HasField("capabilities"):
-        return ""
+        return f"{language} job files" if job.program_source and language != GO else ""
     c = w.capabilities
     if job.program_source:
-        language = job.program_language or GO
         if language not in c.job_file_languages:
             return f"{language} job files"
     elif job.program not in c.programs:

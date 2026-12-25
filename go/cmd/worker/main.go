@@ -40,7 +40,6 @@ import (
 	"github.com/exios66/mapreduce-reloaded/go/internal/rpcguard"
 	"github.com/exios66/mapreduce-reloaded/go/internal/shuffle"
 	"github.com/exios66/mapreduce-reloaded/go/internal/udfhost"
-	"github.com/exios66/mapreduce-reloaded/go/internal/wire"
 	"github.com/exios66/mapreduce-reloaded/go/internal/worker"
 )
 
@@ -133,15 +132,15 @@ func limitHeap(limit int64) {
 // can still fail. Background shuffle and metrics server errors are not
 // returned.
 func run(ctx context.Context, c config, listening func(info *pb.WorkerInfo, metrics net.Addr)) (err error) {
-	hosts := udfhost.Hosts{}
+	var pythonHost []string
 	if c.python != "" {
-		hosts[wire.LanguagePython] = udfhost.Command(wire.LanguagePython, c.python)
-		if err := udfhost.Check(hosts[wire.LanguagePython]); err != nil {
+		pythonHost = udfhost.PythonCommand(c.python)
+		if err := udfhost.Check(pythonHost); err != nil {
 			return fmt.Errorf("-python cannot run job files: %w", err)
 		}
 	}
 	host, _ := os.Hostname() // only a hint for locality scheduling (§3.4)
-	info := &pb.WorkerInfo{Host: host, Slots: 1, Capabilities: worker.Capabilities(hosts)}
+	info := &pb.WorkerInfo{Host: host, Slots: 1, Capabilities: worker.Capabilities(pythonHost != nil)}
 	if c.workDir == "" {
 		var release func() error
 		if c.workDir, release, err = tempWorkDir(""); err != nil {
@@ -170,7 +169,7 @@ func run(ctx context.Context, c config, listening func(info *pb.WorkerInfo, metr
 	}
 	defer func() { _ = conn.Close() }()
 	w := worker.New(pb.NewCoordinatorServiceClient(conn), c.workDir, info)
-	w.Hosts = hosts
+	w.PythonHost = pythonHost
 	w.MinFreeDisk = c.minFreeMiB << 20
 	var metricsAddr net.Addr
 	if c.http != "" {

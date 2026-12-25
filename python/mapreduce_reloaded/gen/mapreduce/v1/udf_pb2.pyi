@@ -42,30 +42,26 @@ class UdfStart(_message.Message):
     def __init__(self, job: _Optional[_Union[_types_pb2.JobSpec, _Mapping]] = ..., attempt: _Optional[_Union[_types_pb2.TaskAttemptId, _Mapping]] = ..., input: _Optional[str] = ...) -> None: ...
 
 class UdfCall(_message.Message):
-    __slots__ = ("function",)
+    __slots__ = ("function", "skip")
     FUNCTION_FIELD_NUMBER: _ClassVar[int]
+    SKIP_FIELD_NUMBER: _ClassVar[int]
     function: UdfFunction
-    def __init__(self, function: _Optional[_Union[UdfFunction, str]] = ...) -> None: ...
+    skip: _containers.RepeatedScalarFieldContainer[int]
+    def __init__(self, function: _Optional[_Union[UdfFunction, str]] = ..., skip: _Optional[_Iterable[int]] = ...) -> None: ...
 
 class UdfContinue(_message.Message):
     __slots__ = ()
     def __init__(self) -> None: ...
 
 class UdfRecords(_message.Message):
-    __slots__ = ("keys", "values", "counts", "first", "continues", "last")
+    __slots__ = ("keys", "values", "last")
     KEYS_FIELD_NUMBER: _ClassVar[int]
     VALUES_FIELD_NUMBER: _ClassVar[int]
-    COUNTS_FIELD_NUMBER: _ClassVar[int]
-    FIRST_FIELD_NUMBER: _ClassVar[int]
-    CONTINUES_FIELD_NUMBER: _ClassVar[int]
     LAST_FIELD_NUMBER: _ClassVar[int]
     keys: _containers.RepeatedScalarFieldContainer[bytes]
     values: _containers.RepeatedScalarFieldContainer[bytes]
-    counts: _containers.RepeatedScalarFieldContainer[int]
-    first: int
-    continues: bool
     last: bool
-    def __init__(self, keys: _Optional[_Iterable[bytes]] = ..., values: _Optional[_Iterable[bytes]] = ..., counts: _Optional[_Iterable[int]] = ..., first: _Optional[int] = ..., continues: _Optional[bool] = ..., last: _Optional[bool] = ...) -> None: ...
+    def __init__(self, keys: _Optional[_Iterable[bytes]] = ..., values: _Optional[_Iterable[bytes]] = ..., last: _Optional[bool] = ...) -> None: ...
 
 class UdfReply(_message.Message):
     __slots__ = ("keys", "values", "partitions", "logs", "counters", "side_outputs", "ready", "more_input", "done", "failure")

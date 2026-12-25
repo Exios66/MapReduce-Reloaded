@@ -50,6 +50,21 @@ func TestReportFailure(t *testing.T) {
 // gone, so that its map task runs again; otherwise the reduce task fails on
 // it every time. So is one in shared storage, since the map task's next
 // attempt replaces it (ADR 0026). An error that is not damage is not.
+// TestReportCanBeSent checks that a report can be sent whatever user code
+// says: gRPC refuses a string that is not UTF-8, and a message over 4 MiB.
+func TestReportCanBeSent(t *testing.T) {
+	w, log := &Worker{}, slog.New(slog.DiscardHandler)
+	for _, req := range []*pb.ReportTaskRequest{
+		w.report(nil, log, nil, nil, errors.New("bad caf\xe9")),
+		w.report(nil, log, nil, map[string]int64{"caf\xe9": 1, "ok": 2}, nil),
+		w.report(nil, log, nil, nil, errors.New(strings.Repeat("é", 5<<20))),
+	} {
+		if b, err := proto.Marshal(req); err != nil || len(b) > 1<<20 {
+			t.Errorf("%d bytes, %v", len(b), err)
+		}
+	}
+}
+
 func TestDamagedOutputIsLost(t *testing.T) {
 	fetched := &pb.PartitionLocation{MapIndex: 2, WorkerAddress: "w1:1"}
 	stored := &pb.PartitionLocation{MapIndex: 2, Uri: "file:///out/m2"}

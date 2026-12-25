@@ -6,40 +6,35 @@ A job file may import what its worker's Python has installed. It is not
 sandboxed: it can do whatever the worker's user can (ADR 0018).
 """
 
-import hashlib
 import sys
 import types
-from functools import lru_cache
 
 from mapreduce_reloaded.api import Mapper, Program, Reducer
 
 # The largest job file accepted, in bytes, as go/internal/jobfile.MaxSize.
 MAX_SIZE = 1 << 20
 
+# The module's name in sys.modules, where dataclasses and pickle look: always
+# the last job file loaded, as a worker runs one attempt at a time.
+_NAME = "mapreduce_job"
 
-# Sized as Go's cache, so that a long-lived worker running many different job
-# files does not grow without limit.
-@lru_cache(maxsize=16)
+
 def load(source: str) -> Program:
-    """Runs source as a module and returns its program, reusing the module
-    while it is among the 16 most recently used. Raises ValueError if it is
-    too big, raises anything, or defines no valid program."""
-    data = source.encode(errors="surrogatepass")
-    if len(data) > MAX_SIZE:
-        raise ValueError(f"job file: it is {len(data)} bytes; the limit is 1 MiB")
-    # Under its own name in sys.modules, where dataclasses and pickle look.
-    module = types.ModuleType(f"mapreduce_job_{hashlib.sha256(data).hexdigest()[:16]}")
-    sys.modules[module.__name__] = module
+    """Runs source as a new module and returns its program, so that nothing an
+    attempt leaves in the module's variables reaches the next one. Raises
+    ValueError if it is too big, raises anything, or defines no valid program;
+    but an OSError or a MemoryError, which may be the machine's, as it is."""
+    if (n := len(source.encode(errors="surrogatepass"))) > MAX_SIZE:
+        raise ValueError(f"job file: it is {n} bytes; the limit is 1 MiB")
+    module = sys.modules[_NAME] = types.ModuleType(_NAME)
     try:
         exec(compile(source, "job.py", "exec"), module.__dict__)
-        program = _program(module)
+        return _program(module)
+    except (KeyboardInterrupt, OSError, MemoryError):
+        raise
     except BaseException as e:  # it may raise anything, even SystemExit
-        del sys.modules[module.__name__]
-        if isinstance(e, KeyboardInterrupt):
-            raise
         why = str(e) if isinstance(e, _NoProgram) else f"{type(e).__name__}: {e}"
         raise ValueError(f"job file: {why}") from e
-    return program
 
 
 class _NoProgram(ValueError):

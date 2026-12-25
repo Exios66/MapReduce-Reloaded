@@ -43,6 +43,9 @@ message UdfStart {
 
 message UdfCall {
   UdfFunction function = 1;
+  // The records, or for reduce the key groups, to leave out, numbered from 0
+  // (§4.6).
+  repeated uint64 skip = 2;
 }
 
 enum UdfFunction {
@@ -54,21 +57,13 @@ enum UdfFunction {
 
 message UdfContinue {}
 
-// Some of a call's input, in order.
+// Some of a call's input, in order: for combine and reduce, sorted by key. The
+// host groups it, as a worker does its own merged input.
 message UdfRecords {
-  // For map, one key per record; for combine and reduce, one per key group.
   repeated bytes keys = 1;
-  // For map, one value per record; otherwise each group's values in turn.
   repeated bytes values = 2;
-  // For combine and reduce, how many of values belong to each group.
-  repeated uint32 counts = 3;
-  // The number of the first record or group (§4.6). The others here follow
-  // on from it: a gap, where the worker skipped one, starts a new message.
-  uint64 first = 4;
-  // The first group is the rest of the last message's last group.
-  bool continues = 5;
   // The call's input ends here.
-  bool last = 6;
+  bool last = 3;
 }
 
 message UdfReply {

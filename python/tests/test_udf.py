@@ -7,6 +7,7 @@ import os
 import struct
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -49,7 +50,9 @@ def call(function):
     return udf_pb2.UdfRequest(call=udf_pb2.UdfCall(function=function))
 
 
-def records(**fields):
+def records(counts=None, first=0, continues=False, **fields):
+    if counts:
+        fields["keys"] = [k for k, n in zip(fields["keys"], counts, strict=True) for _ in range(n)]
     return udf_pb2.UdfRequest(records=Records(**fields))
 
 
@@ -217,19 +220,19 @@ def test_a_bad_side_output_name_is_the_users_error(name):
 def test_what_user_code_raises_names_its_record():
     bad = WORDS.replace("for w in v.split():", "for w in v.split():\n        int(v)")
     got, status = host(
-        start(bad), call(MAP), records(keys=[b"0", b"1", b"2"], values=[b"1", b"2", b"x"], first=7)
+        start(bad), call(MAP), records(keys=[b"0", b"1", b"2"], values=[b"1", b"2", b"x"])
     )
     assert status == 1
     assert pairs(got[-1]) == []  # what a failed attempt emitted is no use
     f = got[-1].failure
-    assert f.record == 9 and not f.fatal
+    assert f.record == 2 and not f.fatal
     assert f.message == "ValueError: invalid literal for int() with base 10: b'x'"
 
 
 def test_a_reducer_names_its_group_and_a_combiner_nothing():
-    bad = [records(keys=[b"a", b"b"], values=[b"1", b"x"], counts=[1, 1], first=4, last=True)]
+    bad = [records(keys=[b"a", b"b"], values=[b"1", b"x"], counts=[1, 1], last=True)]
     got, _ = host(start(WORDS), call(REDUCE), *bad)
-    assert got[-1].failure.record == 5
+    assert got[-1].failure.record == 1
     got, _ = host(start(WORDS, use_combiner=True), call(COMBINE), *bad)
     assert got[-1].HasField("failure") and not got[-1].failure.HasField("record")
 
@@ -268,6 +271,12 @@ def test_a_job_file_that_does_not_load_is_fatal():
     got, status = host(start("x = 1\n"))
     assert status == 1 and got[0].failure.fatal
     assert got[0].failure.message == "job.py: job file: it has no program"
+
+
+@pytest.mark.parametrize("error", ["OSError(24, 'too many files')", "MemoryError()"])
+def test_a_machines_error_at_load_is_not_fatal(error):
+    got, status = host(start(f"raise {error}"))
+    assert status == 1 and not got[0].failure.fatal
 
 
 def test_a_protocol_error_is_not_the_users():
@@ -383,7 +392,92 @@ def test_a_partition_out_of_range_is_the_users_error(bad):
         start(source, num_reduce_tasks=3), call(MAP), records(keys=[b""], values=[b"a"], last=True)
     )
     assert status == 1 and "the partitioner returned" in got[-1].failure.message
-    assert not got[-1].failure.HasField("record")
+    assert got[-1].failure.record == 0  # as in a worker's own process
 
 
 JOB_WITH_PARTITIONER = WORDS + "\nprogram = Program(m, r, partitioner=lambda k, r: PARTITION)\n"
+
+
+def one(source, function=MAP, **job):
+    """Returns the last reply to a call with one record, and the exit status."""
+    got, status = host(
+        start(source, **job), call(function), records(keys=[b"a"], values=[b"1"], last=True)
+    )
+    return got[-1], status
+
+
+@pytest.mark.parametrize("take", ["next(each(vs))", "next(vs) + (vs.close() or b'')"])
+def test_a_reducer_may_close_its_values(take):
+    """As "yield from" does once it is left."""
+    source = WORDS.replace('b"%d" % sum(int(v) for v in vs)', take)
+    source += "\ndef each(vs):\n    yield from vs\n"
+    got, status = host(
+        start(source),
+        call(REDUCE),
+        records(keys=[b"a", b"b"], values=[b"1", b"2", b"3"], counts=[2, 1], last=True),
+    )
+    assert status == 0 and pairs(got[-1]) == [(b"a", b"1"), (b"b", b"3")]
+
+
+def test_user_code_may_close_a_side_output():
+    source = WORDS.replace(
+        "for w", "with ctx.side_output('s') as f:\n        f.write(v)\n    for w"
+    )
+    got, status = one(source)
+    assert status == 0 and b"".join(s.data for s in got.side_outputs) == b"1"
+
+
+def test_a_bad_log_call_does_not_fail_the_record(capfd):
+    got, status = one(WORDS.replace("for w", "ctx.logger.info('%d', 'x')\n    for w"))
+    assert status == 0 and pairs(got) == [(b"1", b"1")]
+    assert "TypeError" in capfd.readouterr().err  # as logging's own handlers say it
+
+
+def test_a_partitioner_may_return_a_bool():
+    own = WORDS.replace("(m, r,", "(m, r, partitioner=lambda k, r: k == b'1',")
+    got, status = one(own, num_reduce_tasks=2)
+    assert status == 0 and list(got.partitions) == [1]
+
+
+def test_counts_from_many_threads_add_up(monkeypatch):
+    monkeypatch.setattr(udf, "FLUSH_BYTES", 1)
+    source = WORDS.replace(
+        "for w in v.split():",
+        "from concurrent.futures import ThreadPoolExecutor\n"
+        "    def f(i):\n"
+        "        ctx.count('n%d' % i)\n"
+        "        return b'w'\n"
+        "    for w in ThreadPoolExecutor(8).map(f, range(20000)):",
+    )
+    before = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        got, status = host(
+            start(source),
+            call(MAP),
+            records(keys=[b"a"], values=[b"1"], last=True),
+            *[PROCEED] * 20000,
+        )
+    finally:
+        sys.setswitchinterval(before)
+    assert status == 0, got[-1]
+    assert sum(n for r in got for n in r.counters.values()) == 20000
+
+
+def test_the_worker_sees_the_host_die_whatever_it_forked():
+    source = WORDS.replace(
+        "for w",
+        "import os, time\n    if not os.fork():\n        time.sleep(5)\n    os._exit(3)\n    for w",
+    )
+    p = subprocess.Popen(
+        [sys.executable, "-m", "mapreduce_reloaded.udf"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    )  # fmt: skip
+    with p:
+        p.stdin.write(
+            frames([start(source), call(MAP), records(keys=[b"a"], values=[b"1"], last=True)])
+        )
+        p.stdin.flush()
+        began = time.monotonic()
+        assert len(replies(p.stdout.read())) == 2  # up to the end of its output
+        assert time.monotonic() - began < 4

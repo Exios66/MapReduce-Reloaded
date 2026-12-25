@@ -179,6 +179,14 @@ def test_partitioner_crash_names_the_record(setup, work):
     assert e.value.record == 1
 
 
+@pytest.mark.parametrize("bad", [-1, 4])
+def test_a_partition_out_of_range_names_the_record(setup, work, bad):
+    spec, split = setup(b"a\nc\n", r=4, partitioner=lambda key, r: 0 if key == b"a" else bad)
+    with pytest.raises(task.CrashError, match=f"the partitioner returned {bad}") as e:
+        task.run_map(spec, MAP, split, work)
+    assert e.value.record == 1
+
+
 def test_no_space_is_not_a_bad_record(setup, work):
     """A full disk is the machine's fault, not the record's: skipping the
     record would lose it."""

@@ -32,7 +32,7 @@ from dataclasses import dataclass
 
 import grpc
 
-from mapreduce_reloaded import examples, udfhost, wire
+from mapreduce_reloaded import examples, udfhost
 from mapreduce_reloaded.gen.mapreduce.v1 import coordinator_pb2_grpc, types_pb2
 from mapreduce_reloaded.local import raise_open_file_limit
 from mapreduce_reloaded.logs import FORMATS, LEVELS, setup_logs
@@ -111,15 +111,14 @@ def run(
     the worker's information and its metrics port (None without -http) before
     the worker registers. Once stop is set it waits up to grace seconds for the
     running attempt to end."""
-    hosts = {}
-    if o.mr:
-        hosts[wire.GO] = udfhost.command(wire.GO, o.mr)
+    go_host = udfhost.command(o.mr) if o.mr else []
+    if go_host:
         try:
-            udfhost.check(hosts[wire.GO])
+            udfhost.check(go_host)
         except ValueError as e:
             raise ValueError(f"-mr cannot run job files: {e}") from e
     host = socket.gethostname()  # only a hint for locality scheduling (§3.4)
-    can = capabilities(examples.programs(), hosts)
+    can = capabilities(examples.programs(), go=bool(go_host))
     info = types_pb2.WorkerInfo(host=host, slots=1, capabilities=can)
     with ExitStack() as stack:
         work_dir = o.work_dir or stack.enter_context(temp_work_dir(tempfile.gettempdir()))
@@ -128,7 +127,7 @@ def run(
             info.shuffle_address = o.advertise or f"{host}:{srv.port}"
         channel = stack.enter_context(grpc.insecure_channel(o.coordinator))
         stub = coordinator_pb2_grpc.CoordinatorServiceStub(channel)
-        w = Worker(stub, work_dir, info, hosts=hosts, min_free=o.min_free_mib << 20)
+        w = Worker(stub, work_dir, info, go_host=go_host, min_free=o.min_free_mib << 20)
         port = None
         if o.http:
             web = serve_http(http_address(o.http), metrics.handler(w.stats))

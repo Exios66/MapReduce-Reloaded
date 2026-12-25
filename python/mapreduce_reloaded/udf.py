@@ -18,11 +18,13 @@ import logging
 import os
 import struct
 import sys
-from collections.abc import Callable, Iterable, Iterator
+import threading
+from collections.abc import Callable, Iterator, Set
 from typing import BinaryIO, NoReturn
 
 from mapreduce_reloaded import jobfile
 from mapreduce_reloaded.api import Context, Reducer, TaskID
+from mapreduce_reloaded.extsort import groups
 from mapreduce_reloaded.gen.mapreduce.v1 import types_pb2, udf_pb2
 from mapreduce_reloaded.partition import partition
 
@@ -61,6 +63,7 @@ class _Host:
         self._side_bytes = 0
         self._side: dict[str, BinaryIO] = {}
         self._counts: dict[str, int] = {}
+        self._mu = threading.Lock()  # user code may count in threads of its own
 
     # --- Messages
 
@@ -88,9 +91,10 @@ class _Host:
         """Returns a reply with fields and everything pending."""
         reply, self._pending = self._pending, udf_pb2.UdfReply()
         self._side_bytes = 0
-        for name, n in self._counts.items():
-            reply.counters[name] = (n + 2**63) % 2**64 - 2**63  # wraps, as Go's do
-        self._counts.clear()
+        with self._mu:
+            for name, n in self._counts.items():
+                reply.counters[name] = (n + 2**63) % 2**64 - 2**63  # wraps, as Go's do
+            self._counts.clear()
         reply.MergeFrom(udf_pb2.UdfReply(**fields))
         return reply
 
@@ -105,10 +109,21 @@ class _Host:
                 return getattr(req, want)
             if kind != "call":
                 raise ProtocolError(f"got {kind}; want {want}")
-            reply = self._run(req.call.function)
+            reply = self._run(req.call)
 
-    def _more(self) -> udf_pb2.UdfRecords:
-        return self._exchange(self._reply(more_input=udf_pb2.UdfMoreInput()), "records")
+    def _input(self) -> Iterator[tuple[bytes, bytes]]:
+        """Yields the current call's records, read as they are used."""
+        last = False
+        while not last:
+            m = self._exchange(self._reply(more_input=udf_pb2.UdfMoreInput()), "records")
+            yield from zip(m.keys, m.values, strict=True)
+            last = m.last
+
+    def _skipped(self, n: int, skip: Set[int]) -> bool:
+        """Reports whether to skip record or group n, and if so counts it."""
+        if n in skip:
+            self._count("skipped.records", 1)
+        return n in skip
 
     # --- The attempt
 
@@ -125,7 +140,7 @@ class _Host:
                     return 0
                 if req.WhichOneof("request") != "call":
                     raise ProtocolError(f"got {req.WhichOneof('request')}; want call")
-                reply = self._run(req.call.function)
+                reply = self._run(req.call)
         except _Failed as e:
             # Its output is no use now, but its log says how it came to fail.
             self._send(udf_pb2.UdfReply(failure=e.failure, logs=self._pending.logs))
@@ -138,6 +153,8 @@ class _Host:
         except ValueError as e:
             message = _text(f"{job.program}: {e}")
             raise _Failed(udf_pb2.UdfFailure(message=message, fatal=True)) from e
+        except (OSError, MemoryError) as e:
+            _fail(e)
         own = self._program.partitioner is not partition and not job.partitioner
         self._partition = self._program.partitioner if own else None
         self._r = job.num_reduce_tasks
@@ -154,48 +171,43 @@ class _Host:
         combiner = self._program.combiner is not None and job.use_combiner
         return self._reply(ready=udf_pb2.UdfReady(has_combiner=combiner))
 
-    def _run(self, function: int) -> udf_pb2.UdfReply:
+    def _run(self, call: udf_pb2.UdfCall) -> udf_pb2.UdfReply:
         """Runs a call to its end, and returns its last reply."""
-        out = _Output(self)
+        out, function, skip = _Output(self), call.function, frozenset(call.skip)
         if function == udf_pb2.UDF_FUNCTION_MAP:
-            self._map(out)
+            self._map(out, skip)
         elif function == udf_pb2.UDF_FUNCTION_COMBINE and self._program.combiner is not None:
             self._combine(self._program.combiner, out)
         elif function == udf_pb2.UDF_FUNCTION_REDUCE:
-            self._reduce(out)
+            self._reduce(out, skip)
         else:
             raise ProtocolError(f"unknown function {function}")
         for f in self._side.values():
-            f.flush()
+            if not f.closed:
+                f.flush()
         return self._reply(done=udf_pb2.UdfDone(), **out.take())
 
-    def _map(self, out: "_Output") -> None:
+    def _map(self, out: "_Output", skip: Set[int]) -> None:
         mapper, ctx, own, r = self._program.mapper, self._ctx, self._partition, self._r
         n: int | None = None
         try:
-            last = False
-            while not last:
-                records = self._more()
-                last = records.last
-                pairs = zip(records.keys, records.values, strict=True)
-                for n, (key, value) in enumerate(pairs, records.first):  # noqa: B007
-                    if own is None:
-                        for k, v in mapper(ctx, key, value):
-                            out.add(k, v)
-                    else:
-                        for k, v in mapper(ctx, key, value):
-                            p = own(k, r)
-                            if not 0 <= p < r:
-                                why = f"the partitioner returned {p}; there are {r} partitions"
-                                raise _Failed(udf_pb2.UdfFailure(message=why))
-                            out.partitions.append(p)
-                            out.add(k, v)
+            for n, (key, value) in enumerate(self._input()):  # noqa: B007
+                if self._skipped(n, skip):
+                    continue
+                for k, v in mapper(ctx, key, value):
+                    if own is not None:
+                        p = own(k, r)
+                        if not 0 <= p < r:
+                            why = f"the partitioner returned {p}; there are {r} partitions"
+                            raise ValueError(why)
+                        out.partitions.append(int(p))  # it may be a bool
+                    out.add(k, v)
         except BaseException as e:
             _fail(e, n)
 
     def _combine(self, combiner: Reducer, out: "_Output") -> None:
         try:
-            for _, key, values in _groups(self._more):
+            for key, values in groups(self._input()):
                 for k, v in combiner(self._ctx, key, values):
                     if k != key:
                         raise ValueError(f"combiner emitted key {k!r} while combining {key!r}")
@@ -203,10 +215,12 @@ class _Host:
         except BaseException as e:
             _fail(e)
 
-    def _reduce(self, out: "_Output") -> None:
+    def _reduce(self, out: "_Output", skip: Set[int]) -> None:
         n: int | None = None
         try:
-            for n, key, values in _groups(self._more):  # noqa: B007
+            for n, (key, values) in enumerate(groups(self._input())):  # noqa: B007
+                if self._skipped(n, skip):
+                    continue
                 for k, v in self._program.reducer(self._ctx, key, values):
                     out.add(k, v)
         except BaseException as e:
@@ -215,7 +229,8 @@ class _Host:
     # --- What user code reaches through its context
 
     def _count(self, name: str, delta: int) -> None:
-        self._counts[name] = self._counts.get(name, 0) + delta
+        with self._mu:
+            self._counts[name] = self._counts.get(name, 0) + delta
 
     def _side_output(self, name: str) -> BinaryIO:
         if not name or name != os.path.basename(name) or name.startswith((".", "_", "part-")):
@@ -276,36 +291,6 @@ class _Output:
         return fields
 
 
-def _groups(
-    more: Callable[[], udf_pb2.UdfRecords],
-) -> Iterator[tuple[int, bytes, Iterable[bytes]]]:
-    """Yields each key group's number, key and values, which it reads as they
-    are used: a group may span any number of the messages more returns."""
-    chunk, i, at = more(), 0, 0
-
-    def values() -> Iterator[bytes]:
-        nonlocal chunk, i, at
-        while True:
-            count = chunk.counts[i]
-            yield from chunk.values[at : at + count]
-            i, at = i + 1, at + count
-            if i < len(chunk.keys) or chunk.last:
-                return
-            chunk, i, at = more(), 0, 0
-            if not chunk.continues:
-                return
-
-    while True:
-        while i == len(chunk.keys):
-            if chunk.last:
-                return
-            chunk, i, at = more(), 0, 0
-        group = values()
-        yield chunk.first + i, chunk.keys[i], group
-        for _ in group:  # what the function left
-            pass
-
-
 class _SideOutput(io.RawIOBase):
     def __init__(self, write: Callable[[bytes], None]):
         self._write = write
@@ -331,7 +316,12 @@ class _Logs(logging.Handler):
         for floor, name in ((logging.INFO, "info"), (30, "warn"), (logging.ERROR, "error")):
             if record.levelno >= floor:
                 level = name
-        self._add(udf_pb2.UdfLog(level=level, message=_text(self.format(record))))
+        try:
+            message = self.format(record)
+        except Exception:  # a bad logging call: user code must not see it
+            self.handleError(record)
+            return
+        self._add(udf_pb2.UdfLog(level=level, message=_text(message)))
 
 
 def main() -> int:
@@ -345,6 +335,14 @@ def main() -> int:
     os.dup2(null, 0)
     os.close(null)
     os.dup2(2, 1)
+
+    def let_go() -> None:
+        for f in (requests, replies):
+            os.dup2(2, f.fileno(), inheritable=False)
+
+    # A process that user code forks must not hold the worker's pipes open: the
+    # worker would not see this one die.
+    os.register_at_fork(after_in_child=let_go)
     sys.stdout.reconfigure(line_buffering=True)
     try:
         return serve(requests, replies)

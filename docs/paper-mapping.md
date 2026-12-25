@@ -7,7 +7,8 @@ column lists the reference implementation: local mode, the coordinator
 ([explainer 25](explainers/25-python-coordinator.md)) and the worker
 ([explainer 26](explainers/26-python-worker.md)), which `make py-e2e` runs
 together with the Go ones ([interoperability](interop.md)). Either
-kind of worker runs job files in both languages (#38). `TestPaperMapping` checks
+kind of worker runs job files in both languages, given `-python` or `-mr`
+(#38). `TestPaperMapping` checks
 that every path and test named here exists. Where we chose differently from
 the paper, the notes below the table say how.
 

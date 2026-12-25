@@ -58,7 +58,17 @@ Counters, side files and log lines travel in the same messages.
   median of 3.8 s (3.5 to 4.2) compiled, 7.7 s (7.4 to 8.8) as a Python job
   file and 9.2 s (7.4 to 9.7) as an interpreted Go one, over five interleaved
   runs. This was not measured on the course VM, so do not compare it with the
-  published experiments.
+  published experiments. The messages have since become simpler: a key goes
+  with each of its values, and the host does the grouping. That took a local
+  Python word count over 32 MiB from 12.8 s of CPU time to 14.3 s with the
+  combiner, and from 13.5 s to 14.9 s without it (medians of three runs).
+- Tasks may share a process or not, so functions must not rely on variables
+  that they change. A worker loads a Python file afresh for each attempt, but
+  keeps a compiled Go one, and local mode runs all of a job's tasks on one
+  copy. Python's `hash()` differs between processes, so a partitioner must not
+  use it.
+- What user code logs reaches the worker with the host's next message, so the
+  last lines of a host that is killed can be lost.
 - A host has the worker's rights and is no sandbox
   ([ADR 0018](0018-trust-model.md)).
 

@@ -55,7 +55,7 @@ func StoredMapOutput(output, job string, id api.TaskID, r int) string {
 type progressKey struct{}
 
 // WithProgress returns a context that makes Map call report after each
-// record with the fraction of the split's bytes it has read, from 0 to 1. It
+// record, or batch of them if a host maps them, with the fraction of the split's bytes it has read, from 0 to 1. It
 // runs on the attempt's goroutine once per record, so it must be quick. The
 // fraction counts reading the input only: it reaches 1 before Map sorts and
 // writes the output. Map reports nothing for an input reader that cannot say
@@ -159,7 +159,7 @@ func mapSplit(ctx context.Context, spec api.JobSpec, id api.TaskID, split format
 		return sorters[partition].Add(key, value)
 	}
 	if host != nil {
-		if err := host.Call(udfhost.Map, input, tc.skipped, add); err != nil {
+		if err := host.Call(udfhost.Map, input, skip, add); err != nil {
 			return nil, nil, crashed(err)
 		}
 	} else {
@@ -168,6 +168,7 @@ func mapSplit(ctx context.Context, spec api.JobSpec, id api.TaskID, split format
 			if err := tc.call(n, func() error { return p.Mapper.Map(tc, input.Key(), input.Value(), emit) }); err != nil {
 				return nil, nil, err
 			}
+			input.Processed()
 		}
 		if err := input.Err(); err != nil {
 			return nil, nil, err
@@ -189,33 +190,38 @@ func mapSplit(ctx context.Context, spec api.JobSpec, id api.TaskID, split format
 		}
 		tc.Count(MapOutputBytes, sizes[r])
 	}
+	if host != nil {
+		host.Close() // now, as the attempt may be cancelled while it exits
+	}
 	return sizes, tc.counts, ctx.Err() // a cancel during the last write commits no side files
 }
 
-// mapInput is the records of a map task's split. It counts them, reports how
-// much of the split is read once each one is done with, and ends with ctx's
-// error when the attempt is cancelled.
+// mapInput is the records of a map task's split. It counts them, and ends
+// with ctx's error when the attempt is cancelled.
 type mapInput struct {
 	formats.RecordReader
 	tc     *taskContext
 	pos    formats.Positioned // nil if the format cannot say how far it has read
 	report func(fraction float64)
 	size   float64 // of the split, in bytes
-	begun  bool
 }
 
 func (m *mapInput) Next() bool {
-	if m.begun && m.report != nil && m.pos != nil && m.size > 0 {
-		// The last line may end past the split, so Offset can exceed it.
-		m.report(min(float64(m.pos.Offset())/m.size, 1))
-	}
 	if m.tc.ctx.Err() != nil || !m.RecordReader.Next() {
-		m.begun = false
 		return false
 	}
-	m.begun = true
 	m.tc.Count(MapInputRecords, 1)
 	return true
+}
+
+// Processed reports how much of the split is read. It is for when every record
+// read has been mapped, as udfhost.Processed says of a host.
+func (m *mapInput) Processed() {
+	if m.report == nil || m.pos == nil || m.size == 0 || m.pos.Offset() == 0 {
+		return
+	}
+	// The last line may end past the split, so Offset can exceed it.
+	m.report(min(float64(m.pos.Offset())/m.size, 1))
 }
 
 func (m *mapInput) Err() error { return errors.Join(m.tc.ctx.Err(), m.RecordReader.Err()) }
@@ -223,8 +229,7 @@ func (m *mapInput) Err() error { return errors.Join(m.tc.ctx.Err(), m.RecordRead
 // hostedCombine runs the combiner of a job file in another language.
 func hostedCombine(tc *taskContext, host *udfhost.Host) extsort.CombineFunc {
 	return combine.Counted(tc, func(in extsort.Records, emit func(key, value []byte) error) error {
-		all := func(uint64) bool { return false }
-		return host.Call(udfhost.Combine, in, all, func(_ uint32, key, value []byte) error { return emit(key, value) })
+		return host.Call(udfhost.Combine, in, nil, func(_ uint32, key, value []byte) error { return emit(key, value) })
 	})
 }
 
@@ -284,10 +289,11 @@ func Reduce(ctx context.Context, spec api.JobSpec, id api.TaskID, sources []exts
 	}
 	if host != nil {
 		defer host.Close()
-		err := host.Call(udfhost.Reduce, counted{merged, tc}, tc.skipped, func(_ uint32, key, value []byte) error { return emit(key, value) })
+		err := host.Call(udfhost.Reduce, counted{merged, tc}, skip, func(_ uint32, key, value []byte) error { return emit(key, value) })
 		if err != nil {
 			return nil, crashed(err)
 		}
+		host.Close() // now, as the attempt may be cancelled while it exits
 		return tc.counts, ctx.Err()
 	}
 	n := uint64(0)

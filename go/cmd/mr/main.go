@@ -256,7 +256,7 @@ func (j job) load(python string) (api.Program, error) {
 		return udfhost.Program(&pb.JobSpec{
 			Program: j.program, ProgramSource: j.source, ProgramLanguage: j.language,
 			Params: j.params, NumReduceTasks: j.r, UseCombiner: j.combiner,
-		}, udfhost.Command(j.language, python)), nil
+		}, udfhost.PythonCommand(python)), nil
 	}
 	if j.source != "" {
 		return jobfile.Load(j.source)

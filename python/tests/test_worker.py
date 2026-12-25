@@ -14,7 +14,7 @@ from concurrent import futures
 import grpc
 import pytest
 
-from mapreduce_reloaded import examples, local, task, wire
+from mapreduce_reloaded import examples, local, task, udfhost, wire
 from mapreduce_reloaded.api import JobSpec, Program, combiner, mapper, reducer
 from mapreduce_reloaded.coordinator.server import Config, serve
 from mapreduce_reloaded.examples.wordcount import wc_map, wc_sum
@@ -23,11 +23,12 @@ from mapreduce_reloaded.gen.mapreduce.v1 import (
     coordinator_pb2,
     coordinator_pb2_grpc,
     types_pb2,
+    udf_pb2,
 )
 from mapreduce_reloaded.scope import Scope
 from mapreduce_reloaded.worker import shuffle
 from mapreduce_reloaded.worker import worker as worker_module
-from mapreduce_reloaded.worker.worker import Worker, capabilities
+from mapreduce_reloaded.worker.worker import Worker, capabilities, failure
 
 SUCCEEDED, FAILED = coordinator_pb2.JOB_STATE_SUCCEEDED, coordinator_pb2.JOB_STATE_FAILED
 TEXT = b"".join(b"w%d w%d the\n" % (i % 97, i % 7) for i in range(3000))
@@ -511,7 +512,7 @@ def test_capabilities():
     got = capabilities(examples.programs())
     assert list(got.programs) == sorted(examples.NAMES)
     assert list(got.job_file_languages) == ["python"] and not got.storage_schemes
-    assert list(capabilities({}, {"go": ["mr"]}).job_file_languages) == ["go", "python"]
+    assert list(capabilities({}, go=True).job_file_languages) == ["go", "python"]
     assert list(got.codecs) == kv.available_codecs() == ["none", "zstd", "snappy"]
 
 
@@ -650,6 +651,12 @@ def test_fetch_errors(code, lost):
     if lost:
         assert report.message == "map 4 output at w:1: UNAVAILABLE: why"
         assert report.lost_output == src
+
+
+@pytest.mark.parametrize("fatal", [True, False])
+def test_a_failure_of_the_job_files_host_is_as_fatal_as_it_says(fatal):
+    e = udfhost.UserError(udf_pb2.UdfFailure(message="why", fatal=fatal))
+    assert failure(e).fatal is fatal
 
 
 @pytest.mark.parametrize(

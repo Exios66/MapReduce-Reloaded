@@ -133,8 +133,8 @@ func TestPythonJobFile(t *testing.T) {
 		Program: "wc.py", ProgramLanguage: LanguagePython, ProgramSource: "not checked", UseCombiner: true,
 		Inputs: []string{"file:///in"}, Output: "file:///out", NumReduceTasks: 1,
 	}
-	for _, hosts := range []udfhost.Hosts{nil, {LanguagePython: {"/no/such/interpreter"}}} {
-		spec, err := JobSpec(m, hosts)
+	for _, host := range [][]string{nil, {"/no/such/interpreter"}} {
+		spec, err := JobSpec(m, host)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -142,8 +142,8 @@ func TestPythonJobFile(t *testing.T) {
 			t.Error("the combiner is the host's to know of")
 		}
 		_, err = udfhost.Open(context.Background(), spec.Program, logContext{})
-		if err == nil || (hosts == nil) != strings.Contains(err.Error(), "nothing here runs those") {
-			t.Errorf("with hosts %v: %v", hosts, err)
+		if err == nil || (host == nil) != strings.Contains(err.Error(), "nothing here runs those") {
+			t.Errorf("with host %v: %v", host, err)
 		}
 	}
 	m.ProgramSource = strings.Repeat("#", jobfile.MaxSize+1)

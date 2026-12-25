@@ -1,5 +1,7 @@
 """Loading Python job files (ADR 0029)."""
 
+import sys
+
 import pytest
 
 from mapreduce_reloaded import jobfile
@@ -20,11 +22,30 @@ program = Program(m, r)
 """
 
 
-def test_load_returns_the_program_and_caches_it():
+def modules():
+    return {name for name in sys.modules if name.startswith("mapreduce_job")}
+
+
+def test_load_returns_the_program():
     p = jobfile.load(GOOD)
     assert isinstance(p, Program) and list(p.mapper(None, b"", b"x")) == [(b"x", b"1")]
-    assert jobfile.load(GOOD) is p
-    assert jobfile.load(GOOD + "\n") is not p
+
+
+def test_each_load_starts_afresh():
+    """What an attempt left in a module's variables must not reach another."""
+    source = GOOD.replace("    yield v", "    seen.append(v)\n    yield b'%d' % len(seen)")
+    source += "seen = []\n"
+    for _ in range(2):
+        assert list(jobfile.load(source).mapper(None, b"", b"x")) == [(b"1", b"1")]
+
+
+def test_job_files_do_not_pile_up():
+    """A worker lives long and may run any number of job files."""
+    first = jobfile.load(GOOD)
+    for i in range(5):
+        jobfile.load(GOOD + f"# {i}\n")
+    assert len(modules()) == 1
+    assert list(first.mapper(None, b"", b"x")) == [(b"x", b"1")], "a task may still run it"
 
 
 def test_a_job_file_may_use_what_looks_itself_up_by_module():

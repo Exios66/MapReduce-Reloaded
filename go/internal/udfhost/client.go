@@ -27,17 +27,10 @@ var exitGrace = 5 * time.Second
 // worker from starting for ever.
 const checkTimeout = 30 * time.Second
 
-// Hosts is the command that starts the host for each language, by its name in
-// JobSpec.program_language.
-type Hosts map[string][]string
-
-// Command returns the command that starts the host for a language, given the
-// path of what runs it: a Python interpreter for "python".
-func Command(language, path string) []string {
-	if language == "python" {
-		return []string{path, "-m", "mapreduce_reloaded.udf"}
-	}
-	return []string{path, "udf-host"} // mr, for "go"
+// PythonCommand returns the command that starts the host for Python job files
+// with an interpreter.
+func PythonCommand(interpreter string) []string {
+	return []string{interpreter, "-m", "mapreduce_reloaded.udf"}
 }
 
 // Check reports whether cmd starts a host: the program is there, and has
@@ -215,17 +208,23 @@ func (h *Host) exchange(req *pb.UdfRequest) (*pb.UdfReply, error) {
 	return reply, nil
 }
 
+// Processed is input that wants to know when the job's function has gone
+// through all the records read from it so far. Call reads many at a time, so
+// that is later than they are read.
+type Processed interface{ Processed() }
+
 // Call runs one of the job's functions over in: the map function on each
 // record, or the combiner or the reduce function on each group of records
 // with the same key, which must be together. Records or groups are numbered
-// from 0, and skip says which to leave out; it is asked once about each, in
-// order. emit gets what the functions emit, with the partition of map
-// output. It may make another call, which then runs inside this one, and may
-// not keep the slices it is given. After an error the host is of no more use.
-func (h *Host) Call(fn pb.UdfFunction, in extsort.Records, skip func(n uint64) bool, emit func(partition uint32, key, value []byte) error) (err error) {
+// from 0, and those in skip are left out. emit gets what the functions emit,
+// with the partition of map output. It may make another call, which then runs
+// inside this one, and may not keep the slices it is given. If in is
+// Processed it hears of each batch the host is done with. After an error the
+// host is of no more use.
+func (h *Host) Call(fn pb.UdfFunction, in extsort.Records, skip []uint64, emit func(partition uint32, key, value []byte) error) (err error) {
 	defer func() { h.failed(err) }()
-	b := batcher{in: in, skip: skip, grouped: fn != Map}
-	req := &pb.UdfRequest{Request: &pb.UdfRequest_Call{Call: &pb.UdfCall{Function: fn}}}
+	b := batcher{in: in}
+	req := &pb.UdfRequest{Request: &pb.UdfRequest_Call{Call: &pb.UdfCall{Function: fn, Skip: skip}}}
 	proceed := &pb.UdfRequest{Request: &pb.UdfRequest_Proceed{Proceed: &pb.UdfContinue{}}}
 	for {
 		reply, err := h.exchange(req)
@@ -250,6 +249,9 @@ func (h *Host) Call(fn pb.UdfFunction, in extsort.Records, skip func(n uint64) b
 				return err
 			}
 		}
+		if p, ok := in.(Processed); ok && (reply.GetDone() != nil || reply.GetMoreInput() != nil) {
+			p.Processed()
+		}
 		switch reply.GetNext().(type) {
 		case *pb.UdfReply_Done:
 			return nil
@@ -267,15 +269,7 @@ func (h *Host) Call(fn pb.UdfFunction, in extsort.Records, skip func(n uint64) b
 
 // batcher cuts a call's input into messages.
 type batcher struct {
-	in      extsort.Records
-	skip    func(uint64) bool
-	grouped bool
-
-	n        uint64 // the number of the next record or group
-	started  bool   // key holds the current group's key
-	key      []byte
-	skipping bool // the current group is left out
-
+	in extsort.Records
 	// The current message's keys and values, one after the other, with the
 	// end of each. They are used again once the message is sent.
 	keys, values       []byte
@@ -284,47 +278,17 @@ type batcher struct {
 
 func (b *batcher) next() (*pb.UdfRecords, error) {
 	b.keys, b.values, b.keyEnds, b.valueEnds = b.keys[:0], b.values[:0], b.keyEnds[:0], b.valueEnds[:0]
-	m := &pb.UdfRecords{}
-	for len(b.keys)+len(b.values)+pairBytes*len(b.valueEnds) < flushBytes || len(b.valueEnds) == 0 {
-		if !b.in.Next() {
-			m.Last = true
-			if err := b.in.Err(); err != nil {
-				return nil, err
-			}
+	more := true
+	for size := 0; size < flushBytes; {
+		if more = b.in.Next(); !more {
 			break
 		}
-		same := b.grouped && b.started && bytes.Equal(b.in.Key(), b.key)
-		if !same {
-			b.skipping = b.skip(b.n)
-			b.n++
-			if b.grouped {
-				b.key, b.started = append(b.key[:0], b.in.Key()...), true
-			}
-		}
-		if b.skipping {
-			if !same && len(b.keyEnds) > 0 {
-				break // the numbers in a message have no gaps
-			}
-			continue
-		}
-		if !same || len(b.keyEnds) == 0 {
-			if len(b.keyEnds) == 0 {
-				m.First, m.Continues = b.n-1, same
-			}
-			b.keys = append(b.keys, b.in.Key()...)
-			b.keyEnds = append(b.keyEnds, len(b.keys))
-			if b.grouped {
-				m.Counts = append(m.Counts, 0)
-			}
-		}
-		if b.grouped {
-			m.Counts[len(m.Counts)-1]++
-		}
-		b.values = append(b.values, b.in.Value()...)
-		b.valueEnds = append(b.valueEnds, len(b.values))
+		b.keys, b.values = append(b.keys, b.in.Key()...), append(b.values, b.in.Value()...)
+		b.keyEnds, b.valueEnds = append(b.keyEnds, len(b.keys)), append(b.valueEnds, len(b.values))
+		size = len(b.keys) + len(b.values) + pairBytes*len(b.keyEnds)
 	}
-	m.Keys, m.Values = cut(b.keys, b.keyEnds), cut(b.values, b.valueEnds)
-	return m, nil
+	m := &pb.UdfRecords{Keys: cut(b.keys, b.keyEnds), Values: cut(b.values, b.valueEnds), Last: !more}
+	return m, b.in.Err()
 }
 
 // cut returns the pieces of b between ends.

@@ -268,8 +268,11 @@ func (x *UdfStart) GetInput() string {
 }
 
 type UdfCall struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Function      UdfFunction            `protobuf:"varint,1,opt,name=function,proto3,enum=mapreduce.v1.UdfFunction" json:"function,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Function UdfFunction            `protobuf:"varint,1,opt,name=function,proto3,enum=mapreduce.v1.UdfFunction" json:"function,omitempty"`
+	// The records, or for reduce the key groups, to leave out, numbered from 0
+	// (§4.6).
+	Skip          []uint64 `protobuf:"varint,2,rep,packed,name=skip,proto3" json:"skip,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -311,6 +314,13 @@ func (x *UdfCall) GetFunction() UdfFunction {
 	return UdfFunction_UDF_FUNCTION_UNSPECIFIED
 }
 
+func (x *UdfCall) GetSkip() []uint64 {
+	if x != nil {
+		return x.Skip
+	}
+	return nil
+}
+
 type UdfContinue struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -347,22 +357,14 @@ func (*UdfContinue) Descriptor() ([]byte, []int) {
 	return file_mapreduce_v1_udf_proto_rawDescGZIP(), []int{3}
 }
 
-// Some of a call's input, in order.
+// Some of a call's input, in order: for combine and reduce, sorted by key. The
+// host groups it, as a worker does its own merged input.
 type UdfRecords struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// For map, one key per record; for combine and reduce, one per key group.
-	Keys [][]byte `protobuf:"bytes,1,rep,name=keys,proto3" json:"keys,omitempty"`
-	// For map, one value per record; otherwise each group's values in turn.
-	Values [][]byte `protobuf:"bytes,2,rep,name=values,proto3" json:"values,omitempty"`
-	// For combine and reduce, how many of values belong to each group.
-	Counts []uint32 `protobuf:"varint,3,rep,packed,name=counts,proto3" json:"counts,omitempty"`
-	// The number of the first record or group (§4.6). The others here follow
-	// on from it: a gap, where the worker skipped one, starts a new message.
-	First uint64 `protobuf:"varint,4,opt,name=first,proto3" json:"first,omitempty"`
-	// The first group is the rest of the last message's last group.
-	Continues bool `protobuf:"varint,5,opt,name=continues,proto3" json:"continues,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Keys   [][]byte               `protobuf:"bytes,1,rep,name=keys,proto3" json:"keys,omitempty"`
+	Values [][]byte               `protobuf:"bytes,2,rep,name=values,proto3" json:"values,omitempty"`
 	// The call's input ends here.
-	Last          bool `protobuf:"varint,6,opt,name=last,proto3" json:"last,omitempty"`
+	Last          bool `protobuf:"varint,3,opt,name=last,proto3" json:"last,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -409,27 +411,6 @@ func (x *UdfRecords) GetValues() [][]byte {
 		return x.Values
 	}
 	return nil
-}
-
-func (x *UdfRecords) GetCounts() []uint32 {
-	if x != nil {
-		return x.Counts
-	}
-	return nil
-}
-
-func (x *UdfRecords) GetFirst() uint64 {
-	if x != nil {
-		return x.First
-	}
-	return 0
-}
-
-func (x *UdfRecords) GetContinues() bool {
-	if x != nil {
-		return x.Continues
-	}
-	return false
 }
 
 func (x *UdfRecords) GetLast() bool {
@@ -912,18 +893,16 @@ const file_mapreduce_v1_udf_proto_rawDesc = "" +
 	"\bUdfStart\x12'\n" +
 	"\x03job\x18\x01 \x01(\v2\x15.mapreduce.v1.JobSpecR\x03job\x125\n" +
 	"\aattempt\x18\x02 \x01(\v2\x1b.mapreduce.v1.TaskAttemptIdR\aattempt\x12\x14\n" +
-	"\x05input\x18\x03 \x01(\tR\x05input\"@\n" +
+	"\x05input\x18\x03 \x01(\tR\x05input\"T\n" +
 	"\aUdfCall\x125\n" +
-	"\bfunction\x18\x01 \x01(\x0e2\x19.mapreduce.v1.UdfFunctionR\bfunction\"\r\n" +
-	"\vUdfContinue\"\x98\x01\n" +
+	"\bfunction\x18\x01 \x01(\x0e2\x19.mapreduce.v1.UdfFunctionR\bfunction\x12\x12\n" +
+	"\x04skip\x18\x02 \x03(\x04R\x04skip\"\r\n" +
+	"\vUdfContinue\"L\n" +
 	"\n" +
 	"UdfRecords\x12\x12\n" +
 	"\x04keys\x18\x01 \x03(\fR\x04keys\x12\x16\n" +
-	"\x06values\x18\x02 \x03(\fR\x06values\x12\x16\n" +
-	"\x06counts\x18\x03 \x03(\rR\x06counts\x12\x14\n" +
-	"\x05first\x18\x04 \x01(\x04R\x05first\x12\x1c\n" +
-	"\tcontinues\x18\x05 \x01(\bR\tcontinues\x12\x12\n" +
-	"\x04last\x18\x06 \x01(\bR\x04last\"\x97\x04\n" +
+	"\x06values\x18\x02 \x03(\fR\x06values\x12\x12\n" +
+	"\x04last\x18\x03 \x01(\bR\x04last\"\x97\x04\n" +
 	"\bUdfReply\x12\x12\n" +
 	"\x04keys\x18\x01 \x03(\fR\x04keys\x12\x16\n" +
 	"\x06values\x18\x02 \x03(\fR\x06values\x12\x1e\n" +

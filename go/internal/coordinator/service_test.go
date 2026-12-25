@@ -271,7 +271,8 @@ func TestLostSharedOutputFailsTheJob(t *testing.T) {
 }
 
 // The coordinator gives a worker only tasks of jobs it says it can run; a
-// worker that says nothing runs everything (ADR 0027).
+// worker that says nothing runs everything but Python job files, which are
+// newer than it is (ADR 0027, ADR 0029).
 func TestWorkerCapabilities(t *testing.T) {
 	all := &pb.WorkerCapabilities{Programs: []string{"wordcount"}, JobFileLanguages: []string{"go"}, Codecs: []string{"zstd"}, StorageSchemes: []string{"s3"}}
 	for _, tc := range []struct {
@@ -281,6 +282,8 @@ func TestWorkerCapabilities(t *testing.T) {
 		want string // what is missing
 	}{
 		{"unset", nil, &pb.JobSpec{Program: "grep", IntermediateCodec: "zstd", Output: "s3://b/o"}, ""},
+		{"unset, go job file", nil, &pb.JobSpec{Program: "x.go", ProgramSource: "package job", ProgramLanguage: wire.LanguageGo}, ""},
+		{"unset, other job file", nil, &pb.JobSpec{Program: "x.py", ProgramSource: "x", ProgramLanguage: wire.LanguagePython}, wire.LanguagePython + " job files"},
 		{"everything", all, &pb.JobSpec{Program: "wordcount", IntermediateCodec: "zstd", OutputCodec: "none", Inputs: []string{"s3://b/i", "/in"}, Output: "s3://b/o"}, ""},
 		{"program", all, &pb.JobSpec{Program: "grep"}, `program "grep"`},
 		{"job file", all, &pb.JobSpec{Program: "x.go", ProgramSource: "package job"}, ""},

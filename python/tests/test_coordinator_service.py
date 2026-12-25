@@ -241,6 +241,8 @@ WORDCOUNT = types_pb2.WorkerCapabilities(programs=["wordcount"])
     "caps, job, want",
     [
         (None, {"program": "grep", "intermediate_codec": "zstd", "output": "s3://b/o"}, ""),
+        (None, {"program_source": "package job", "program_language": "go"}, ""),
+        (None, {"program_source": "x", "program_language": "python"}, "python job files"),
         (
             CAPS,
             {

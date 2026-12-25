@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -69,22 +70,26 @@ type testContext struct {
 	log    *slog.Logger
 	logged *bytes.Buffer
 	params map[string]string
+	task   api.TaskID
 }
 
 func newTestContext() *testContext {
-	c := &testContext{counts: map[string]int64{}, side: map[string]*bytes.Buffer{}, logged: &bytes.Buffer{}}
+	c := &testContext{counts: map[string]int64{}, side: map[string]*bytes.Buffer{}, logged: &bytes.Buffer{}, task: api.TaskID{Kind: api.MapTask, Index: 3, Attempt: 1}}
 	c.log = slog.New(slog.NewTextHandler(c.logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	return c
 }
 
-func (c *testContext) Task() api.TaskID         { return api.TaskID{Kind: api.MapTask, Index: 3, Attempt: 1} }
+func (c *testContext) Task() api.TaskID         { return c.task }
 func (c *testContext) Param(name string) string { return c.params[name] }
 func (c *testContext) Input() string            { return "/in/a.txt" }
 func (c *testContext) Count(n string, d int64)  { c.counts[n] += d }
 func (c *testContext) Logger() *slog.Logger     { return c.log }
 func (c *testContext) SideOutput(name string) (io.Writer, error) {
-	if name == "full" {
+	switch name {
+	case "full":
 		return nil, errors.New("disk full")
+	case "filled":
+		return fullDisk{}, nil
 	}
 	if c.side[name] == nil {
 		c.side[name] = &bytes.Buffer{}
@@ -92,8 +97,13 @@ func (c *testContext) SideOutput(name string) (io.Writer, error) {
 	return c.side[name], nil
 }
 
-// open starts a host for job in a process of its own.
-func open(t *testing.T, ctx context.Context, tc api.Context, job *pb.JobSpec) (*Host, error) {
+// fullDisk is a side file that cannot be written.
+type fullDisk struct{}
+
+func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+// open starts a host for job in a process of its own, which cmd runs if set.
+func open(t *testing.T, ctx context.Context, tc api.Context, job *pb.JobSpec, cmd ...string) (*Host, error) {
 	t.Helper()
 	t.Setenv("UDFHOST_TEST_HOST", "1")
 	exe, err := os.Executable()
@@ -104,7 +114,7 @@ func open(t *testing.T, ctx context.Context, tc api.Context, job *pb.JobSpec) (*
 		job.Program = "job.go"
 	}
 	job.NumReduceTasks = max(1, job.NumReduceTasks)
-	h, err := Open(ctx, Program(job, []string{exe}), tc)
+	h, err := Open(ctx, Program(job, append(cmd, exe)), tc)
 	if h != nil {
 		t.Cleanup(h.Close)
 	}
@@ -143,8 +153,6 @@ func collect() (func(uint32, []byte, []byte) error, *[]string) {
 	}, got
 }
 
-func none(uint64) bool { return false }
-
 func TestMapCombineReduce(t *testing.T) {
 	h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: words, UseCombiner: true})
 	if !h.HasCombiner() {
@@ -161,7 +169,7 @@ func TestMapCombineReduce(t *testing.T) {
 		{Reduce, recs(), []string{}},
 	} {
 		emit, got := collect()
-		if err := h.Call(c.fn, c.in, none, emit); err != nil {
+		if err := h.Call(c.fn, c.in, nil, emit); err != nil {
 			t.Fatal(c.fn, err)
 		}
 		if !slices.Equal(*got, c.want) {
@@ -184,9 +192,9 @@ func TestCallInsideACall(t *testing.T) {
 	t.Setenv("UDFHOST_TEST_FLUSH", "1")
 	h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: words, UseCombiner: true})
 	var got []string
-	err := h.Call(Map, recs("0=a b", "4=c"), none, func(_ uint32, k, v []byte) error {
+	err := h.Call(Map, recs("0=a b", "4=c"), nil, func(_ uint32, k, v []byte) error {
 		emit, combined := collect()
-		if err := h.Call(Combine, recs(string(k)+"=1", string(k)+"=2"), none, emit); err != nil {
+		if err := h.Call(Combine, recs(string(k)+"=1", string(k)+"=2"), nil, emit); err != nil {
 			return err
 		}
 		got = append(got, *combined...)
@@ -209,22 +217,12 @@ func TestBatches(t *testing.T) {
 		flushBytes = size
 		h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: src})
 		emit, got := collect()
-		var skipped []uint64
-		skip := func(n uint64) bool {
-			if n == 1 || n == 2 {
-				skipped = append(skipped, n)
-			}
-			return n == 1 || n == 2
-		}
-		err := h.Call(Reduce, recs(pairs[:7]...), skip, emit)
+		err := h.Call(Reduce, recs(pairs[:7]...), []uint64{1, 2}, emit)
 		if want := []string{"a=6", "d=4"}; err != nil || !slices.Equal(*got, want) {
 			t.Errorf("size %d: got %v, %v; want %v", size, *got, err, want)
 		}
-		if !slices.Equal(skipped, []uint64{1, 2}) {
-			t.Errorf("size %d: asked to skip %v", size, skipped)
-		}
 		var f *Failure
-		if err := h.Call(Reduce, recs(pairs...), none, emit); !errors.As(err, &f) || f.Record == nil || *f.Record != 4 {
+		if err := h.Call(Reduce, recs(pairs...), nil, emit); !errors.As(err, &f) || f.Record == nil || *f.Record != 4 {
 			t.Errorf("size %d: got %v; want a crash on group 4", size, err)
 		}
 	}
@@ -237,7 +235,7 @@ func TestOwnPartitioner(t *testing.T) {
 		want        uint32
 	}{{"", 4}, {"hash", api.HashPartitioner.Partition([]byte("a"), 5)}} {
 		h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: src, NumReduceTasks: 5, Partitioner: c.partitioner})
-		err := h.Call(Map, recs("0=a"), none, func(p uint32, _, _ []byte) error {
+		err := h.Call(Map, recs("0=a"), nil, func(p uint32, _, _ []byte) error {
 			if p != c.want {
 				t.Errorf("%q: partition %d, want %d", c.partitioner, p, c.want)
 			}
@@ -246,6 +244,19 @@ func TestOwnPartitioner(t *testing.T) {
 		if err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+// TestPartitionOutOfRange checks that it is the record's error, as it is when
+// the worker runs the job file itself.
+func TestPartitionOutOfRange(t *testing.T) {
+	src := words + "\nfunc Partition(key []byte, r uint32) uint32 { return r }\n"
+	h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: src, NumReduceTasks: 5})
+	emit, _ := collect()
+	var f *Failure
+	err := h.Call(Map, recs("0=", "1=a"), nil, emit)
+	if !errors.As(err, &f) || f.Record == nil || *f.Record != 1 || !strings.Contains(f.Message, "the partitioner returned 5; there are 5 partitions") {
+		t.Errorf("got %v", err)
 	}
 }
 
@@ -270,7 +281,7 @@ func TestContext(t *testing.T) {
 	tc := newTestContext()
 	h := mustOpen(t, tc, &pb.JobSpec{ProgramSource: src, Params: map[string]string{"p": "q r"}})
 	emit, _ := collect()
-	if err := h.Call(Map, recs("0=x", "1=y"), none, emit); err != nil {
+	if err := h.Call(Map, recs("0=x", "1=y"), nil, emit); err != nil {
 		t.Fatal(err)
 	}
 	h.Close() // the end of standard error
@@ -289,6 +300,81 @@ func TestContext(t *testing.T) {
 	}
 }
 
+// TestReduceTask checks that user code sees the attempt it runs in.
+func TestReduceTask(t *testing.T) {
+	src := strings.Replace(words, "n := 0", `n := int(ctx.Task().Attempt)*100 + int(ctx.Task().Index)*10
+	if ctx.Task().Kind == api.ReduceTask {
+		n += 1000
+	}`, 1)
+	tc := newTestContext()
+	tc.task = api.TaskID{Kind: api.ReduceTask, Index: 4, Attempt: 2}
+	emit, got := collect()
+	err := mustOpen(t, tc, &pb.JobSpec{ProgramSource: src}).Call(Reduce, recs("a=1"), nil, emit)
+	if err != nil || !slices.Equal(*got, []string{"a=1241"}) {
+		t.Errorf("%v, %v", *got, err)
+	}
+}
+
+// TestStoppingEarly checks that a reducer that leaves values unread gets the
+// next group whole.
+func TestStoppingEarly(t *testing.T) {
+	src := strings.Replace(words, "return true", "return false", 1)
+	for _, flush := range []string{"", "1"} {
+		t.Setenv("UDFHOST_TEST_FLUSH", flush)
+		h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: src})
+		emit, got := collect()
+		err := h.Call(Reduce, recs("a=1", "a=2", "a=3", "b=4", "b=5", "c=6"), nil, emit)
+		if want := []string{"a=1", "b=4", "c=6"}; err != nil || !slices.Equal(*got, want) {
+			t.Errorf("got %v, %v; want %v", *got, err, want)
+		}
+	}
+}
+
+// TestReusedBuffer checks that a mapper may use its slices again.
+func TestReusedBuffer(t *testing.T) {
+	src := strings.Replace(words, "for _, w := range api.Words(value) {", `buf := make([]byte, 1)
+	for _, w := range api.Words(value) {
+		copy(buf, w)
+		w = buf`, 1)
+	h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: src})
+	emit, got := collect()
+	if err := h.Call(Map, recs("0=a b c"), nil, emit); err != nil || !slices.Equal(*got, []string{"a=1", "b=1", "c=1"}) {
+		t.Errorf("%v, %v", *got, err)
+	}
+}
+
+// TestCombinerCrashNamesNoRecord checks that no record is skipped for one: a
+// combiner's groups are not the task's.
+func TestCombinerCrashNamesNoRecord(t *testing.T) {
+	src := strings.Replace(words, "n := 0", `panic("boom")
+	n := 0`, 1)
+	h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: src, UseCombiner: true})
+	emit, _ := collect()
+	var f *Failure
+	if err := h.Call(Combine, recs("a=1"), nil, emit); !errors.As(err, &f) || f.Record != nil {
+		t.Errorf("got %v", err)
+	}
+}
+
+// processed counts how often it hears that its records were gone through.
+type processed struct {
+	*records
+	n int
+}
+
+func (p *processed) Processed() { p.n++ }
+
+func TestProcessed(t *testing.T) {
+	defer func(n int) { flushBytes = n }(flushBytes)
+	flushBytes = 1
+	h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: words})
+	in := &processed{records: recs("0=a", "1=b", "2=c")}
+	emit, _ := collect()
+	if err := h.Call(Map, in, nil, emit); err != nil || in.n < 3 {
+		t.Errorf("heard %d times, %v; want one for each record", in.n, err)
+	}
+}
+
 func TestLargeSideOutputIsSentAsItGrows(t *testing.T) {
 	src := strings.Replace(words, "for _, w", `f, _ := ctx.SideOutput("side")
 	for i := 0; i < 40; i++ {
@@ -300,7 +386,7 @@ func TestLargeSideOutputIsSentAsItGrows(t *testing.T) {
 	tc := newTestContext()
 	h := mustOpen(t, tc, &pb.JobSpec{ProgramSource: src})
 	emit, got := collect()
-	if err := h.Call(Map, recs("0=x"), none, emit); err != nil || tc.side["side"].Len() != 40*64<<10 || len(*got) != 1 {
+	if err := h.Call(Map, recs("0=x"), nil, emit); err != nil || tc.side["side"].Len() != 40*64<<10 || len(*got) != 1 {
 		t.Errorf("%v; %d bytes; %v", err, tc.side["side"].Len(), *got)
 	}
 }
@@ -323,7 +409,7 @@ func TestFailures(t *testing.T) {
 	} {
 		h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: c.src})
 		emit, _ := collect()
-		err := h.Call(Map, recs("0=a"), none, emit)
+		err := h.Call(Map, recs("0=a"), nil, emit)
 		var f *Failure
 		if err == nil || !strings.Contains(err.Error(), c.want) || c.record != (errors.As(err, &f) && f.Record != nil) {
 			t.Errorf("%s: got %v", c.name, err)
@@ -334,10 +420,13 @@ func TestFailures(t *testing.T) {
 	if !errors.As(err, &f) || !f.Fatal || f.Error() != "job.go: job file: it has no Map" {
 		t.Errorf("a bad job file: %v", err)
 	}
-	h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: strings.Replace(words, "Emit(key,", "Emit([]byte(\"z\"),", 1), UseCombiner: true})
-	emit, _ := collect()
-	if err := h.Call(Combine, recs("a=1"), none, emit); err == nil || !strings.Contains(err.Error(), `combiner emitted key "z" while combining "a"`) {
-		t.Errorf("a combiner that changes the key: %v", err)
+	for _, key := range []string{"a", ""} {
+		h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: strings.Replace(words, "Emit(key,", "Emit([]byte(\"z\"),", 1), UseCombiner: true})
+		emit, _ := collect()
+		err := h.Call(Combine, recs(key+"=1"), nil, emit)
+		if want := fmt.Sprintf("combiner emitted key \"z\" while combining %q", key); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("a combiner that changes the key: %v", err)
+		}
 	}
 }
 
@@ -352,7 +441,7 @@ func TestTheHostDies(t *testing.T) {
 		t.Fatal(err)
 	}
 	emit, _ := collect()
-	if err := h.Call(Map, recs("0=a"), none, emit); err == nil || !strings.Contains(err.Error(), "exit status 7: last words") {
+	if err := h.Call(Map, recs("0=a"), nil, emit); err == nil || !strings.Contains(err.Error(), "exit status 7: last words") {
 		t.Errorf("got %v", err)
 	}
 	if _, err := Open(context.Background(), sh("exit 0"), newTestContext()); err == nil || !strings.Contains(err.Error(), "ended early") {
@@ -372,31 +461,43 @@ func TestWorkerErrors(t *testing.T) {
 	tc := newTestContext()
 	emit, _ := collect()
 	h := mustOpen(t, tc, &pb.JobSpec{ProgramSource: words})
-	if err := h.Call(Map, &records{err: oops}, none, emit); !errors.Is(err, oops) {
+	if err := h.Call(Map, &records{err: oops}, nil, emit); !errors.Is(err, oops) {
 		t.Errorf("a bad input: %v", err)
 	}
 	h = mustOpen(t, tc, &pb.JobSpec{ProgramSource: words})
-	if err := h.Call(Map, recs("0=a"), none, func(uint32, []byte, []byte) error { return oops }); !errors.Is(err, oops) {
+	if err := h.Call(Map, recs("0=a"), nil, func(uint32, []byte, []byte) error { return oops }); !errors.Is(err, oops) {
 		t.Errorf("a bad output: %v", err)
 	}
-	src := strings.Replace(words, "for _, w", `ctx.SideOutput("full"); for _, w`, 1)
-	h = mustOpen(t, tc, &pb.JobSpec{ProgramSource: src})
-	if err := h.Call(Map, recs("0=a"), none, emit); err == nil || !strings.Contains(err.Error(), "disk full") {
-		t.Errorf("a full disk: %v", err)
+	for _, name := range []string{"full", "filled"} { // on opening it, and on writing
+		src := strings.Replace(words, "for _, w", `ctx.SideOutput("`+name+`"); for _, w`, 1)
+		h = mustOpen(t, tc, &pb.JobSpec{ProgramSource: src})
+		if err := h.Call(Map, recs("0=a"), nil, emit); err == nil || !strings.Contains(err.Error(), "disk full") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
 func TestCancelEndsUserCode(t *testing.T) {
 	src := strings.Replace(words, "for _, w", "for { }\n\tfor _, w", 1)
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	h, err := open(t, ctx, newTestContext(), &pb.JobSpec{ProgramSource: src})
-	if err == nil {
+	for name, cmd := range map[string][]string{
+		"alone": nil,
+		// A process it started, e.g. by a fork, may hold its pipes open.
+		"with a child": {"sh", "-c", `sleep 20 <&0 & exec "$0"`},
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		h, err := open(t, ctx, newTestContext(), &pb.JobSpec{ProgramSource: src}, cmd...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(200*time.Millisecond, cancel)
+		began := time.Now()
 		emit, _ := collect()
-		err = h.Call(Map, recs("0=a"), none, emit)
-	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("got %v", err)
+		err = h.Call(Map, recs("0=a"), nil, emit)
+		h.Close()
+		if d := time.Since(began); !errors.Is(err, context.Canceled) || d > 10*time.Second {
+			t.Errorf("%s: got %v after %v", name, err, d)
+		}
 	}
 }
 
