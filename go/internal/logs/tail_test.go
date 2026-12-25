@@ -3,8 +3,10 @@ package logs_test
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -51,4 +53,23 @@ func TestTail(t *testing.T) {
 	if got := tail.String(); !strings.HasSuffix(got, "INFO caf\uFFFD au lait\n") {
 		t.Errorf("tail of invalid UTF-8 %q", got)
 	}
+}
+
+// A long record does not take up memory once it is cut.
+func TestTailLetsGoOfLongRecords(t *testing.T) {
+	heap := func() uint64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.GC() // empties the pools too
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	tail := &logs.Tail{Max: 200}
+	log := tail.Logger(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	before := heap()
+	log.Info(strings.Repeat("x", 16<<20))
+	if after := heap(); after > before+8<<20 {
+		t.Errorf("holds %d bytes", after-before)
+	}
+	runtime.KeepAlive(tail)
 }

@@ -153,6 +153,7 @@ type Server struct {
 	seq         int             // jobs submitted, for the next ID; never reused
 	running     []*job          // the jobs that have not ended, in the order submitted
 	submitting  map[string]bool // the outputs, as outputKey, of jobs being submitted
+	heals       int             // times it recovered from a log failure
 	turns       int             // tasks given out, for job.turn
 	ended       []*job          // the ended jobs kept, in the order they ended
 	replaying   bool            // Recover is reading the log
@@ -330,8 +331,8 @@ func (s *Server) runs(attempt *pb.TaskAttemptId, worker string) bool {
 // Config.IDPrefix, and the job sequence number. It returns InvalidArgument
 // for invalid jobs or input planning failures, AlreadyExists if checking the
 // output fails or another running job writes there, FailedPrecondition if
-// output setup fails, and Unavailable if recording the submission fails or a
-// prior log failure remains unrecovered.
+// output setup fails, and Unavailable if recording the submission fails, a
+// prior log failure remains unrecovered, or the log recovered meanwhile.
 func (s *Server) SubmitJob(ctx context.Context, req *pb.SubmitJobRequest) (*pb.SubmitJobResponse, error) {
 	s.mu.Lock()
 	err := s.failed()
@@ -374,6 +375,9 @@ func (s *Server) SubmitJob(ctx context.Context, req *pb.SubmitJobRequest) (*pb.S
 	}
 
 	key := outputKey(m.GetOutput())
+	if slices.Contains(strings.Split(filepath.ToSlash(key), "/"), mrtask.TempDir) {
+		return nil, status.Errorf(codes.InvalidArgument, "the output %s is in a %s directory, which a job deletes when it ends", m.GetOutput(), mrtask.TempDir)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if j := s.writer(key); j != nil {
@@ -384,6 +388,7 @@ func (s *Server) SubmitJob(ctx context.Context, req *pb.SubmitJobRequest) (*pb.S
 	}
 	s.submitting[key] = true
 	defer delete(s.submitting, key)
+	heals := s.heals
 	s.mu.Unlock() // the storage may be slow
 	taken := mrtask.CheckOutput(ctx, spec.Output)
 	if taken == nil {
@@ -398,6 +403,11 @@ func (s *Server) SubmitJob(ctx context.Context, req *pb.SubmitJobRequest) (*pb.S
 	}
 	if err := s.failed(); err != nil {
 		return nil, err
+	}
+	if s.heals != heals {
+		// That may have brought back a job that writes to this output, or
+		// removed what Setup made.
+		return nil, status.Error(codes.Unavailable, "the coordinator recovered from a log failure meanwhile; submit the job again")
 	}
 	rec := &pb.JobSubmitted{JobId: fmt.Sprintf("job-%s%d", s.cfg.IDPrefix, s.seq+1), Job: m, Splits: splits, Rules: currentRules,
 		MaxTaskFailures: proto.Uint32(uint32(max(0, s.cfg.MaxTaskFailures)))}
@@ -419,16 +429,28 @@ func (s *Server) SubmitJob(ctx context.Context, req *pb.SubmitJobRequest) (*pb.S
 const currentRules = 2
 
 // outputKey returns a job's output as a name that is the same for every way
-// to write it, short of links between directories.
+// to write it, and with every link this machine sees resolved.
 func outputKey(output string) string {
 	p, err := wire.Path(output)
 	if err != nil || storage.Scheme(p) != "" {
 		return strings.TrimRight(output, "/")
 	}
 	if abs, err := filepath.Abs(p); err == nil {
-		return abs
+		p = abs
 	}
-	return filepath.Clean(p)
+	return resolve(filepath.Clean(p))
+}
+
+// resolve follows the links in path as far as it exists.
+func resolve(path string) string {
+	if p, err := filepath.EvalSymlinks(path); err == nil {
+		return p
+	}
+	dir := filepath.Dir(path)
+	if dir == path {
+		return path
+	}
+	return filepath.Join(resolve(dir), filepath.Base(path))
 }
 
 // writer returns the running job whose output is that of key, or nil.
@@ -1008,6 +1030,7 @@ func (s *Server) heal() error {
 	s.workers, s.jobs, s.order, s.seq = n.workers, n.jobs, n.order, n.seq
 	s.running, s.ended = n.running, n.ended
 	s.logErr = nil
+	s.heals++
 	return nil
 }
 
@@ -1027,9 +1050,9 @@ func (s *Server) Close() error {
 // output. It runs under the lock, once the log holds the job's end, so that
 // the job is never reported done before its output is clean; the directory holds at most R
 // files. The job's outcome is already decided, so an error is only logged.
-// Its context never cancels, so storage's deleteFor (10 s) bounds how long
-// the lock is held when late attempts keep writing into TempDir; every RPC
-// waits behind it for that long.
+// Its context never cancels. On a local disk, storage's deleteFor (10 s)
+// bounds how long the lock is held when late attempts keep writing into
+// TempDir; in S3, nothing bounds slow requests. Every RPC waits behind it.
 func (j *job) cleanup() {
 	path, err := wire.Path(j.spec.GetOutput())
 	if err == nil {

@@ -213,8 +213,10 @@ def test_running_jobs_need_outputs_of_their_own(start, submit, tmp_path):
     spelled."""
     out = f"{tmp_path}/out"
     job = submit(start(), output=out)
+    (tmp_path / "link").symlink_to(tmp_path)
     c = start()
     for same in (
+        f"{tmp_path}/link/out",
         out,
         out + "/",
         "file://" + out,
@@ -227,6 +229,17 @@ def test_running_jobs_need_outputs_of_their_own(start, submit, tmp_path):
         assert e.value.code == grpc.StatusCode.ALREADY_EXISTS
     cancel(c, job)
     submit(c, output=out)
+
+
+def test_no_output_among_temporary_files(submit, tmp_path):
+    """The temporary files of an output go when its job ends, so no other
+    output may be among them."""
+    c = Coordinator(Server(Config()))
+    for name in ("_temporary", "_temporary/x"):
+        with pytest.raises(Aborted, match="_temporary") as e:
+            submit(c, output=f"{tmp_path}/{name}")
+        assert e.value.code == grpc.StatusCode.INVALID_ARGUMENT
+    submit(c, output=f"{tmp_path}/my_temporary")
 
 
 def test_recover_several_jobs(start, submit):

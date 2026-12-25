@@ -89,9 +89,9 @@ func (j *job) attemptReported(t Task, attempt uint32, worker, err, log string) {
 		return
 	}
 	a := &j.attempts[i]
-	// Either cut may split a character.
-	err = strings.ToValidUTF8(err[:min(len(err), maxLog)], "")
-	log = strings.ToValidUTF8(log[max(0, len(log)-maxLog):], "")
+	// Either cut may split a character. The clones let go of the rest.
+	err = strings.Clone(strings.ToValidUTF8(err[:min(len(err), maxLog)], ""))
+	log = strings.Clone(strings.ToValidUTF8(log[max(0, len(log)-maxLog):], ""))
 	j.logBytes += len(log) - len(a.Log)
 	a.Error, a.Log = err, log
 	for k := 0; j.logBytes > maxJobLogs; k++ {

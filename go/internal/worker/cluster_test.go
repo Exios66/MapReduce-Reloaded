@@ -675,6 +675,9 @@ func TestClusterReportsLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if n := len(resp.GetAttempts()); n < 2 {
+		t.Fatalf("%d attempts, want the failed one and a retry", n)
+	}
 	for i, a := range resp.GetAttempts() {
 		if i == 0 && (a.GetOutcome() != "failed" || !strings.Contains(a.GetError(), "told you") || !strings.HasSuffix(a.GetLog(), " INFO about to fail key=0\n") || strings.Count(a.GetLog(), "\n") != 1) ||
 			i > 0 && (a.GetOutcome() != "completed" || a.GetError()+a.GetLog() != "") {

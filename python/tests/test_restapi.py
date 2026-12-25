@@ -5,6 +5,7 @@ import http.client
 import json
 import socket
 import threading
+import time
 from pathlib import Path
 
 import grpc
@@ -358,8 +359,10 @@ def test_client_waits_for_the_coordinator(serve, monkeypatch):
     c = Client("http://127.0.0.1:1")
     with pytest.raises(OSError):
         c.status("job-1")
+    began = time.monotonic()
     with pytest.raises(TimeoutError, match="job-1"):
-        c.wait("job-1", timeout=0.05, poll=0.01)
+        c.wait("job-1", timeout=0.05, poll=5)
+    assert time.monotonic() - began < 2
 
     replies = [
         ApiError(503, "UNAVAILABLE", "disk full"),
@@ -430,7 +433,12 @@ def test_client_with_a_reply_that_is_not_json(answer, body):
 
 
 @pytest.mark.parametrize(
-    "reply", [b"HTTP/1.0 200 OK\r\nContent-Length: 9\r\n\r\n{}", b"nonsense\r\n\r\n"]
+    "reply",
+    [
+        b"HTTP/1.0 200 OK\r\nContent-Length: 9\r\n\r\n{}",
+        b"HTTP/1.0 503 Unavailable\r\nContent-Length: 50\r\n\r\n{",
+        b"nonsense\r\n\r\n",
+    ],
 )
 def test_client_with_a_reply_cut_short(answer, reply):
     """A coordinator that dies as it replies is one that cannot be reached, so

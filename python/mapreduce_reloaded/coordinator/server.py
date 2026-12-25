@@ -382,9 +382,9 @@ def remove_all(d: str):
 
 def _output_key(output: str) -> str:
     """Returns a job's output as a name that is the same for every way to
-    write it, short of links between directories."""
+    write it, and with every link this machine sees resolved."""
     try:
-        return os.path.normpath("/" + os.path.abspath(path(output)).lstrip("/"))
+        return os.path.normpath("/" + os.path.realpath(os.path.abspath(path(output))).lstrip("/"))
     except ValueError:
         return output.rstrip("/")
 
@@ -678,8 +678,15 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
             for s in splits:
                 s.locations.extend(self._cfg.locate(s))
 
+        key = _output_key(m.output)
+        if TEMP_DIR in key.split("/"):
+            raise RpcError(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                f"the output {m.output} is in a {TEMP_DIR} directory, "
+                "which a job deletes when it ends",
+            )
         with self._locked():
-            if (j := self._writer(_output_key(m.output))) is not None:
+            if (j := self._writer(key)) is not None:
                 raise RpcError(
                     grpc.StatusCode.ALREADY_EXISTS, f"job {j.id} is still writing to {m.output}"
                 )

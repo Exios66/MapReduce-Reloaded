@@ -233,7 +233,7 @@ without bound ([ADR 0017](docs/design/0017-disk-and-memory-bounds.md)):
 | Map output of a killed worker | Without `-work-dir`, each worker locks its temporary directory while it runs; a starting worker deletes the directories whose lock it can take, those of dead workers |
 | Experiment results and inputs | `bench/experiments.sh` keeps a rerun's earlier results in `bench/results/previous/` (last three per experiment) and deletes interrupted runs' outputs and inputs of other sizes from the volume; results kept for good are in `bench/evaluation/` |
 | Worker disk | Under `-min-free-mib` free (default 1024), a worker takes no task until there is space; the margin must hold one task's output |
-| Jobs in the coordinator's memory | The `-keep-jobs` most recent ended jobs (default 100), and the newest job |
+| Jobs in the coordinator's memory | Every running or waiting job, without a limit, the `-keep-jobs` most recent ended jobs (default 100), and the newest job |
 | Job-file programs | An LRU of 16 per process |
 | Container logs | 10 MB × 3 files per container |
 | Prometheus samples | 512 MB |

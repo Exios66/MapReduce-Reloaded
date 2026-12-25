@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
@@ -204,8 +205,12 @@ func TestRunningJobsNeedOutputsOfTheirOwn(t *testing.T) {
 	dir := t.TempDir()
 	out := filepath.Join(dir, "out")
 	job := submitJob(t, s, out, 1, nil)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
 	s = recoverServer(t, Config{}, path)
-	for _, same := range []string{out, out + "/", "file://" + out, filepath.Join(dir, "x") + "/../out", dir + "//out"} {
+	for _, same := range []string{out, out + "/", "file://" + out, filepath.Join(dir, "x") + "/../out", dir + "//out", filepath.Join(link, "out")} {
 		_, err := s.SubmitJob(ctx, &pb.SubmitJobRequest{Job: &pb.JobSpec{
 			Program: "wordcount", Inputs: []string{oneLine(t)}, Output: same, NumReduceTasks: 1,
 		}})
@@ -220,6 +225,22 @@ func TestRunningJobsNeedOutputsOfTheirOwn(t *testing.T) {
 	submitJob(t, s, out, 1, nil)
 }
 
+// The temporary files of an output go when its job ends, so no other output
+// may be among them.
+func TestNoOutputAmongTemporaryFiles(t *testing.T) {
+	s := NewServer(Config{})
+	for _, out := range []string{filepath.Join(t.TempDir(), "_temporary"), filepath.Join(t.TempDir(), "_temporary/x"), "s3://b/out/_temporary/x/"} {
+		_, err := s.SubmitJob(ctx, &pb.SubmitJobRequest{Job: &pb.JobSpec{
+			Program: "wordcount", Inputs: []string{oneLine(t)}, Output: out, NumReduceTasks: 1,
+		}})
+		assertCode(t, err, codes.InvalidArgument)
+		if !strings.Contains(err.Error(), "_temporary") {
+			t.Errorf("%s: %v", out, err)
+		}
+	}
+	submitJob(t, s, filepath.Join(t.TempDir(), "my_temporary"), 1, nil)
+}
+
 // slowList is a storage whose List waits until it may go on.
 type slowList struct {
 	storage.Backend
@@ -230,6 +251,41 @@ func (s slowList) List(ctx context.Context, pattern string) ([]string, error) {
 	s.listing <- struct{}{}
 	<-s.goOn
 	return s.Backend.List(ctx, pattern)
+}
+
+// Recovering from a log failure may bring back a job that writes to an output,
+// or remove what a submission put there. A submission that was checking its
+// output meanwhile must start over.
+func TestRecoveryStopsASubmission(t *testing.T) {
+	out := storage.Join(s3test.Start(t), "out")
+	st, err := storage.For(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow := slowList{st, make(chan struct{}), make(chan struct{})}
+	storage.Register("s3", slow)
+	s := recoverServer(t, Config{}, filepath.Join(t.TempDir(), "coordinator.log"))
+	in, submitted := oneLine(t), make(chan error)
+	submit := func() {
+		_, err := s.SubmitJob(ctx, &pb.SubmitJobRequest{Job: &pb.JobSpec{Program: "wordcount", Inputs: []string{in}, Output: out, NumReduceTasks: 1}})
+		submitted <- err
+	}
+	go submit()
+	<-slow.listing
+	s.mu.Lock()
+	err = s.heal()
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow.goOn <- struct{}{}
+	assertCode(t, <-submitted, codes.Unavailable)
+	go submit()
+	<-slow.listing
+	slow.goOn <- struct{}{}
+	if err := <-submitted; err != nil {
+		t.Error(err)
+	}
 }
 
 // A store that is slow to say whether a new job's output is free holds up
@@ -568,5 +624,10 @@ func TestAttemptLogsAreBounded(t *testing.T) {
 	j.attemptReported(Task{reduceKind, 0}, 0, "w1", "x"+strings.Repeat("é", maxLog), "")
 	if got := j.attempts[0].Error; got != "x"+strings.Repeat("é", maxLog/2-1) {
 		t.Errorf("kept %d bytes of an error", len(got))
+	}
+	long := strings.Repeat("x", 2*maxLog)
+	j.attemptReported(Task{reduceKind, 0}, 0, "w1", long, "")
+	if unsafe.StringData(j.attempts[0].Error) == unsafe.StringData(long) {
+		t.Error("the start of an error keeps all of it in memory")
 	}
 }

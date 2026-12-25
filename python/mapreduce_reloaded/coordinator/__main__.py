@@ -163,11 +163,12 @@ def parse(args: list[str]) -> Options:
         p.error("-api needs -http")
     if o.keep_jobs < 0:
         p.error(f"-keep-jobs is {o.keep_jobs}; it must be 0 (all) or more")
-    if o.max_task_failures != 0 and o.max_task_failures <= SKIP_AFTER:
-        # Skipping a bad record takes SKIP_AFTER crashes, then one more attempt.
+    if o.max_task_failures != 0 and not SKIP_AFTER < o.max_task_failures < 2**32:
+        # Skipping a bad record takes SKIP_AFTER crashes, then one more
+        # attempt. A job's record in the log has 32 bits for the limit.
         p.error(
             f"-max-task-failures is {o.max_task_failures}; "
-            f"it must be 0 (no limit) or more than {SKIP_AFTER}"
+            f"it must be 0 (no limit) or more than {SKIP_AFTER}, and at most {2**32 - 1}"
         )
     if o.log_format not in FORMATS:
         p.error(f"log format {o.log_format!r} is not text or json")

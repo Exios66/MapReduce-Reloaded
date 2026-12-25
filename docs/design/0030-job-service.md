@@ -23,12 +23,15 @@ reaches the workers is [ADR 0029](0029-job-files-in-both-languages.md).
    has waited longest since it was given a worker. That is a fair share of the
    workers, without weights to set, and with more jobs than workers the jobs
    take turns.
-3. **Running tasks are never stopped for another job.** A new job waits at
-   most for the tasks that run now, which are short (§3.5).
+3. **Running tasks are never stopped for another job.** A new job waits for
+   some of them to end, which are short (§3.5), and for as long as jobs of a
+   higher priority have tasks to start.
 4. **Backup attempts start only once no job has a task left to start** (§3.6).
    LATE's cap on them is for each job.
-5. **Two running jobs may not have the same output directory.** The second is
-   refused with `AlreadyExists`.
+5. **Two running jobs may not have the same output directory**, by any name or
+   link that the coordinator can see through. The second is refused with
+   `AlreadyExists`. No output may be inside a `_temporary` directory, which the
+   job that writes above it deletes when it ends.
 6. **The write-ahead log says which rules it was written under**, as before
    ([ADR 0007](0007-write-ahead-log.md)). Assignments are logged, so a restart
    repeats them and does not choose again. The log also holds the
@@ -46,9 +49,10 @@ reaches the workers is [ADR 0029](0029-job-files-in-both-languages.md).
    over gRPC.
 2. **A worker sends the end of an attempt's log with its report**, at most
    4 KiB of what user code logged. The coordinator keeps up to 256 KiB for a
-   job, in memory only: its own log holds decisions, not users' data. `mr
-   logs JOB` and `/api/v1/jobs/JOB/attempts` show it, with the first 4 KiB of
-   each attempt's error, for the job's last 512 attempts.
+   job, the newest ones, in memory only. (Its write-ahead log does hold other
+   data of users: job specs with their job files, and the errors of failed
+   attempts.) `mr logs JOB` and `/api/v1/jobs/JOB/attempts` show it, with the
+   first 4 KiB of each attempt's error, for the job's last 512 attempts.
 3. **It is off by default, because it has no authentication**, as gRPC has
    none ([ADR 0018](0018-trust-model.md)). Compose turns it on and publishes
    it on `127.0.0.1` only.
@@ -70,9 +74,13 @@ reaches the workers is [ADR 0029](0029-job-files-in-both-languages.md).
 - A share counts attempts, not time: a job with long tasks gets more CPU than
   one with short ones.
 - After a restart, `mr logs` shows only what the coordinator has heard since.
-- A coordinator of the version before cannot read a log with two running jobs.
+- A coordinator from before this change cannot read the log once this one has
+  accepted a job, even one that has ended. To go back, let the jobs finish or
+  cancel them, and start the old coordinator with an empty `-data-dir`: the
+  outputs stay, and only the history of jobs is left behind.
 - Cleaning up an ended job's output waits for the storage under the
-  coordinator's lock, for at most 10 s, and the other jobs wait with it.
+  coordinator's lock, and the other jobs wait with it. On a local disk it
+  gives up after 10 s; slow S3 requests can take longer.
 - Forgetting an ended job rewrites the log ([ADR 0007](0007-write-ahead-log.md)),
   which holds the lock for longer while a job of very many tasks runs.
 

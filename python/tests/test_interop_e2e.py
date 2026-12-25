@@ -21,7 +21,7 @@ from test_coordinator_e2e import (  # noqa: F401 - bin_dir and cluster are fixtu
 )
 
 from mapreduce_reloaded.client import Client
-from mapreduce_reloaded.gen.mapreduce.v1 import types_pb2
+from mapreduce_reloaded.gen.mapreduce.v1 import coordinator_pb2, types_pb2
 
 CORPUS = str(ROOT / "testdata/corpus") + "/*.txt"
 COORDINATORS = pytest.mark.parametrize("coordinator", ["go", "python"])
@@ -213,7 +213,7 @@ def test_two_jobs_share_the_cluster(cluster, bin_dir, tmp_path, coordinator, wor
         job: [a for a in jobs.attempts(job) if a.kind == types_pb2.TASK_KIND_MAP] for job in outs
     }
     both = max(nanos(jobs.status(job).submitted_at) for job in outs)
-    checked = 0
+    checked = overlapped = 0
     for job, other in (tuple(outs), tuple(reversed(outs))):
         # A backup starts once neither job has a task left to start (§3.6).
         last = max(nanos(a.started_at) for a in maps[other] if not a.backup)
@@ -226,7 +226,8 @@ def test_two_jobs_share_the_cluster(cluster, bin_dir, tmp_path, coordinator, wor
             }
             assert running[job] <= running[other], (job, a, running)
             checked += 1
-    assert checked >= 8, "the jobs hardly ran at the same time"
+            overlapped += running[other] > 0
+    assert checked >= 8 and overlapped >= 8, "the jobs hardly ran at the same time"
 
 
 @COORDINATORS
@@ -239,7 +240,12 @@ def test_two_jobs_outlive_their_coordinator(cluster, bin_dir, tmp_path, coordina
     c.signal_workers(signal.SIGCONT)
     for job in outs:
         c.wait(job, 30, lambda st: not st.get("map", "0/").startswith("0/"))
+    c.signal_workers(signal.SIGSTOP)
+    states = [jobs.status(job).state for job in outs]
+    ended = {coordinator_pb2.JOB_STATE_SUCCEEDED, coordinator_pb2.JOB_STATE_FAILED}
+    assert not ended & {*states}, "a job ended before the coordinator was killed"
     c.coord.stop(signal.SIGKILL, 5)
     c.kind = {"go": "python", "python": "go"}[coordinator]
     c.start_coordinator()
+    c.signal_workers(signal.SIGCONT)
     check_two_jobs(jobs, outs, tmp_path)

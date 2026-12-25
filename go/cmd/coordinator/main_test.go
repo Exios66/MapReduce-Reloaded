@@ -86,6 +86,7 @@ func TestStartErrors(t *testing.T) {
 		{[]string{"-keep-jobs", "-1"}, 2, "-keep-jobs is -1"},
 		{[]string{"-api", "-http", ""}, 2, "-api needs -http"},
 		{[]string{"-max-task-failures", "2"}, 2, "-max-task-failures is 2"},
+		{[]string{"-max-task-failures", "4294967296"}, 2, "-max-task-failures is 4294967296"},
 		{[]string{"-speculation", "fast"}, 2, `-speculation is "fast"`},
 		{[]string{"-backups=false", "-speculation=late"}, 2, "-backups=false conflicts with -speculation=late"},
 		{[]string{"-backups=false", "-speculation=paper"}, 2, "-backups=false conflicts with -speculation=paper"},

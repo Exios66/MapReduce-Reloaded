@@ -122,7 +122,7 @@ class Client:
         returns its status. It waits too while the coordinator cannot be
         reached: one with a log resumes its jobs when it restarts (ADR 0007).
         Raises JobError if the job fails or is cancelled, and TimeoutError
-        after timeout seconds."""
+        after timeout seconds, once a call then in progress has ended."""
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             try:
@@ -140,20 +140,24 @@ class Client:
                     coordinator_pb2.JOB_STATE_CANCELLED,
                 ):
                     raise JobError(st)
-            if deadline is not None and time.monotonic() >= deadline:
+            if deadline is None:
+                time.sleep(poll)
+            elif (left := deadline - time.monotonic()) > 0:
+                time.sleep(min(poll, left))
+            else:
                 raise TimeoutError(f"job {job} has not ended after {timeout} s")
-            time.sleep(poll)
 
     def _call(self, path: str, reply: _M, body: bytes | None = None) -> _M:
         """Sends a GET, or a POST of body, and parses the reply into reply."""
         headers = {} if body is None else {"Content-Type": "application/json"}
         req = urllib.request.Request(self._url + path, body, headers)
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as r:
-                text = r.read()
-        except urllib.error.HTTPError as e:
-            with e:
-                raise _error(e) from None
+            try:
+                with urllib.request.urlopen(req, timeout=self._timeout) as r:
+                    text = r.read()
+            except urllib.error.HTTPError as e:
+                with e:
+                    raise _error(e) from None
         except http.client.HTTPException as e:  # the coordinator died as it replied
             raise ConnectionError(f"reading the coordinator's reply: {e!r}") from e
         try:  # a field of a newer coordinator is not an error
@@ -163,11 +167,12 @@ class Client:
 
 
 def _error(e: urllib.error.HTTPError) -> ApiError:
-    """Returns the error in the reply e."""
+    """Returns the error in the reply e. Raises what reading it raises."""
+    text = e.read()
     try:
-        error = json.loads(e.read())["error"]
+        error = json.loads(text)["error"]
         return ApiError(e.code, error["code"], error["message"])
-    except (ValueError, KeyError, TypeError, OSError):
+    except (ValueError, KeyError, TypeError):
         return ApiError(e.code, "UNKNOWN", _NOT_THE_API.format(f"HTTP {e.code} {e.reason}"))
 
 

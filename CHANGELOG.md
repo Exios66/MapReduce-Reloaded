@@ -38,7 +38,8 @@ cut a release.
   file over that API, waits for it, lists and cancels jobs (#380).
 - Client: `mr logs JOB` prints the errors of a job's last 512 task attempts and
   the last 4 KiB that the code of each logged, as far as the coordinator has
-  heard them since it started (#380).
+  heard them since it started. It keeps up to 256 KiB of logs for a job, the
+  newest ones (#380).
 - Tests: `make py-e2e` runs two jobs at once, and replaces a coordinator by the
   other language's with two jobs running (`docs/interop.md`) (#380).
 - Python worker: `python -m mapreduce_reloaded.worker` runs map and reduce
@@ -273,8 +274,11 @@ cut a release.
 
 - Coordinators: a submission while another job runs is accepted. It is refused
   only if both jobs write to the same output directory, and a job is `PENDING`
-  until its first task starts. A log with several running jobs cannot be read by
-  an older coordinator (ADR 0030) (#380).
+  until its first task starts. An older coordinator cannot read the log once
+  this one has accepted a job: to go back, start it with an empty `-data-dir`
+  (ADR 0030) (#380).
+- Coordinators: an output inside a `_temporary` directory is refused, because
+  the job that writes above it deletes that directory when it ends (#380).
 - Coordinators: a job ends with its last reduce task. It used to wait as well
   for map tasks that a lost worker had sent back, whose output nothing needed.
   Jobs in a log written before this change are replayed by the old rule (ADR

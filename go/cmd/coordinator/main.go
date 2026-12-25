@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -106,9 +107,10 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	if err == nil && o.keepJobs < 0 {
 		err = fmt.Errorf("-keep-jobs is %d; it must be 0 (all) or more", o.keepJobs)
 	}
-	if err == nil && o.maxTaskFailures != 0 && o.maxTaskFailures <= coordinator.SkipAfter {
-		// Skipping a bad record takes SkipAfter crashes, then one more attempt.
-		err = fmt.Errorf("-max-task-failures is %d; it must be 0 (no limit) or more than %d", o.maxTaskFailures, coordinator.SkipAfter)
+	if err == nil && o.maxTaskFailures != 0 && (o.maxTaskFailures <= coordinator.SkipAfter || o.maxTaskFailures > math.MaxUint32) {
+		// Skipping a bad record takes SkipAfter crashes, then one more
+		// attempt. A job's record in the log has 32 bits for the limit.
+		err = fmt.Errorf("-max-task-failures is %d; it must be 0 (no limit) or more than %d, and at most %d", o.maxTaskFailures, coordinator.SkipAfter, uint32(math.MaxUint32))
 	}
 	return o, err
 }

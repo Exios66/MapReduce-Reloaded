@@ -65,6 +65,7 @@ def test_parse_speculation(args, want):
         (["-keep-jobs", "-1"], 2, "-keep-jobs is -1"),
         (["-api", "-http", ""], 2, "-api needs -http"),
         (["-max-task-failures", "2"], 2, "-max-task-failures is 2"),
+        (["-max-task-failures", "4294967296"], 2, "-max-task-failures is 4294967296"),
         (["-speculation", "fast"], 2, '-speculation is "fast"'),
         (
             ["-backups=false", "-speculation=late"],

@@ -194,6 +194,7 @@ def test_backups_override_keeps_recovery_enabled(docker_compose):
     )
     command = json.loads(result.stdout)["services"]["coordinator"]["command"]
     assert "-backups=false" in command
+    assert "-api" in command
     assert command[command.index("-data-dir") + 1] == "/out/wal"
 
 
@@ -215,6 +216,7 @@ def test_speculation_override_keeps_recovery_enabled(docker_compose):
     )
     command = json.loads(result.stdout)["services"]["coordinator"]["command"]
     assert "-speculation=late" in command
+    assert "-api" in command
     assert "-backups=false" not in command
     assert command[command.index("-data-dir") + 1] == "/out/wal"
 

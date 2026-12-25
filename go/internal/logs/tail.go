@@ -78,7 +78,9 @@ func (t *Tail) add(at time.Time, level slog.Level, line string) {
 	// A report with other bytes could not be sent.
 	t.b = append(t.b, strings.ToValidUTF8(level.String()+" "+line+"\n", "\uFFFD")...)
 	if len(t.b) > 2*t.Max { // not on every line
-		t.b = append(t.b[:0], t.b[len(t.b)-t.Max-1:]...) // with the byte before, which String looks at
+		// With the byte before, which String looks at, and in a new array: a
+		// long line may have grown this one.
+		t.b = bytes.Clone(t.b[len(t.b)-t.Max-1:])
 	}
 }
 

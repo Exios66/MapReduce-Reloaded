@@ -423,12 +423,13 @@ func TestSubmitJobFile(t *testing.T) {
 	for _, tc := range []struct {
 		args                    []string
 		program, source, python string
+		priority                int32
 	}{
-		{[]string{exampleJob}, "wordcount.go", string(src), ""},
-		{[]string{"../../../examples/wordcount.py"}, "wordcount.py", "", string(py)},
-		{[]string{"-udf", "python", unnamed}, "wordcount.py", "", string(py)},
-		{[]string{"-udf", "go", "../../../examples/wordcount.py"}, "wordcount.py", string(py), ""}, // for the coordinator to refuse
-		{[]string{"-priority", "-3", "wordcount"}, "wordcount", "", ""},
+		{[]string{exampleJob}, "wordcount.go", string(src), "", 0},
+		{[]string{"../../../examples/wordcount.py"}, "wordcount.py", "", string(py), 0},
+		{[]string{"-udf", "python", unnamed}, "wordcount.py", "", string(py), 0},
+		{[]string{"-udf", "go", "../../../examples/wordcount.py"}, "wordcount.py", string(py), "", 0}, // for the coordinator to refuse
+		{[]string{"-priority", "-3", "wordcount"}, "wordcount", "", "", -3},
 	} {
 		args := append([]string{"submit", "-coordinator", lis.Addr().String()}, tc.args...)
 		args = append(args, filepath.Join(t.TempDir(), "out"), raven)
@@ -439,8 +440,8 @@ func TestSubmitJobFile(t *testing.T) {
 		if spec.GetProgram() != tc.program || spec.GetProgramSource() != tc.source || spec.GetPythonSource() != tc.python {
 			t.Errorf("%v: sent program %q with %d bytes of Go and %d of Python", tc.args, spec.GetProgram(), len(spec.GetProgramSource()), len(spec.GetPythonSource()))
 		}
-		if want := int32(-3); (tc.args[0] == "-priority") != (spec.GetPriority() == want) {
-			t.Errorf("%v: sent priority %d", tc.args, spec.GetPriority())
+		if spec.GetPriority() != tc.priority {
+			t.Errorf("%v: sent priority %d, want %d", tc.args, spec.GetPriority(), tc.priority)
 		}
 	}
 	err = run([]string{"submit", "-udf", "ruby", "x.rb", "out", raven}, io.Discard, io.Discard)
