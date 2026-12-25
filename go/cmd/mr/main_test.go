@@ -416,14 +416,18 @@ func TestSubmitJobFile(t *testing.T) {
 
 	src, _ := os.ReadFile(exampleJob)
 	py, _ := os.ReadFile("../../../examples/wordcount.py")
+	unnamed := filepath.Join(t.TempDir(), "wordcount")
+	if err := os.WriteFile(unnamed, py, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
-		args                      []string
-		program, source, language string
+		args                    []string
+		program, source, python string
 	}{
-		{[]string{exampleJob}, "wordcount.go", string(src), "go"},
-		{[]string{"../../../examples/wordcount.py"}, "wordcount.py", string(py), "python"},
-		{[]string{"-udf", "python", "../../../examples/wordcount.py"}, "wordcount.py", string(py), "python"},
-		{[]string{"-udf", "go", "../../../examples/wordcount.py"}, "wordcount.py", string(py), "go"}, // for the coordinator to refuse
+		{[]string{exampleJob}, "wordcount.go", string(src), ""},
+		{[]string{"../../../examples/wordcount.py"}, "wordcount.py", "", string(py)},
+		{[]string{"-udf", "python", unnamed}, "wordcount.py", "", string(py)},
+		{[]string{"-udf", "go", "../../../examples/wordcount.py"}, "wordcount.py", string(py), ""}, // for the coordinator to refuse
 	} {
 		args := append([]string{"submit", "-coordinator", lis.Addr().String()}, tc.args...)
 		args = append(args, filepath.Join(t.TempDir(), "out"), raven)
@@ -431,8 +435,8 @@ func TestSubmitJobFile(t *testing.T) {
 			t.Fatal(err)
 		}
 		spec := <-c.specs
-		if spec.GetProgram() != tc.program || spec.GetProgramSource() != tc.source || spec.GetProgramLanguage() != tc.language {
-			t.Errorf("%v: sent program %q in %q with %d bytes of source", tc.args, spec.GetProgram(), spec.GetProgramLanguage(), len(spec.GetProgramSource()))
+		if spec.GetProgram() != tc.program || spec.GetProgramSource() != tc.source || spec.GetPythonSource() != tc.python {
+			t.Errorf("%v: sent program %q with %d bytes of Go and %d of Python", tc.args, spec.GetProgram(), len(spec.GetProgramSource()), len(spec.GetPythonSource()))
 		}
 	}
 	err = run([]string{"submit", "-udf", "ruby", "x.rb", "out", raven}, io.Discard, io.Discard)

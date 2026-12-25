@@ -52,7 +52,17 @@ func StoredMapOutput(output, job string, id api.TaskID, r int) string {
 	return storage.Join(output, TempDir, fmt.Sprintf("map-%05d-r-%05d.%s.attempt-%d.kv", id.Index, r, job, id.Attempt))
 }
 
-type progressKey struct{}
+type (
+	progressKey struct{}
+	checkKey    struct{}
+)
+
+// WithCheck returns a context that makes an attempt pass its counters to
+// check once its work is done, and fail with its error, if any, so that it
+// commits nothing.
+func WithCheck(ctx context.Context, check func(counts map[string]int64) error) context.Context {
+	return context.WithValue(ctx, checkKey{}, check)
+}
 
 // WithProgress returns a context that makes Map call report after each
 // record, or batch of them if a host maps them, with the fraction of the split's bytes it has read, from 0 to 1. It
@@ -193,7 +203,7 @@ func mapSplit(ctx context.Context, spec api.JobSpec, id api.TaskID, split format
 	if host != nil {
 		host.Close() // now, as the attempt may be cancelled while it exits
 	}
-	return sizes, tc.counts, ctx.Err() // a cancel during the last write commits no side files
+	return sizes, tc.counts, tc.done() // a cancel during the last write commits no side files
 }
 
 // mapInput is the records of a map task's split. It counts them, and ends
@@ -294,7 +304,7 @@ func Reduce(ctx context.Context, spec api.JobSpec, id api.TaskID, sources []exts
 			return nil, crashed(err)
 		}
 		host.Close() // now, as the attempt may be cancelled while it exits
-		return tc.counts, ctx.Err()
+		return tc.counts, tc.done()
 	}
 	n := uint64(0)
 	for key, values := range extsort.Groups(counted{merged, tc}) {
@@ -309,7 +319,7 @@ func Reduce(ctx context.Context, spec api.JobSpec, id api.TaskID, sources []exts
 	if err := merged.Err(); err != nil {
 		return nil, err
 	}
-	return tc.counts, ctx.Err() // a cancel during the last group commits nothing
+	return tc.counts, tc.done() // a cancel during the last group commits nothing
 }
 
 // OpenSources opens MRKV files as reduce sources. The returned function
@@ -449,6 +459,16 @@ func newContext(ctx context.Context, spec api.JobSpec, id api.TaskID, skip []uin
 		c.skip[n] = true
 	}
 	return c
+}
+
+// done returns why the attempt may not commit its work, or nil: it was
+// cancelled, or its counters fail the check of WithCheck.
+func (c *taskContext) done() error {
+	check, _ := c.ctx.Value(checkKey{}).(func(map[string]int64) error)
+	if err := c.ctx.Err(); err != nil || check == nil {
+		return err
+	}
+	return check(c.counts)
 }
 
 // skipped reports whether to skip record n, and if so counts it.

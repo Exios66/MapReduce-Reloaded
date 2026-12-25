@@ -88,7 +88,7 @@ func TestPythonHost(t *testing.T) {
 	if err := udfhost.Check(cmd); err != nil {
 		t.Fatal(err)
 	}
-	job := &pb.JobSpec{Program: "wc.py", ProgramLanguage: "python", UseCombiner: true, NumReduceTasks: 1, ProgramSource: `
+	job := &pb.JobSpec{Program: "wc.py", UseCombiner: true, NumReduceTasks: 1, PythonSource: `
 from mapreduce_reloaded.api import Program, mapper, reducer
 
 @mapper

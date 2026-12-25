@@ -615,6 +615,40 @@ def test_too_many_counters_fail_the_task(scripted, tmp_path, monkeypatch):
     assert "counters" in got.reported[0].failure.message
 
 
+@pytest.mark.parametrize("kind", ["map", "reduce"])
+def test_too_many_counters_commit_nothing(scripted, monkeypatch, tmp_path, kind):
+    """What a failed attempt left would keep the job from running again."""
+
+    @mapper
+    def counts(ctx, key, value):
+        ctx.side_output("side").write(key)
+        for i in range(400_000):
+            ctx.count(f"{i}-word")
+        yield value, b""
+
+    @reducer
+    def r(ctx, key, values):
+        return counts(ctx, key, b"")
+
+    monkeypatch.setattr(examples, "programs", lambda: {"counts": Program(counts, r)})
+    path, out = tmp_path / "in", tmp_path / "out"
+    path.write_text("a")
+    task.setup(str(out))
+    m = map_task(program="counts", output=f"file://{out}")
+    if kind == "map":
+        m.map_task.split.uri = f"file://{path}"
+    else:
+        with open(path, "wb") as f, kv.Writer(f) as w:
+            w.write(b"a", b"")
+        id = {"task": {"job_id": "job-1", "index": 0, "kind": "TASK_KIND_REDUCE"}}
+        src = {"uri": f"file://{path}", "size_bytes": path.stat().st_size}
+        reduce_task = {"attempt": id, "job": m.map_task.job, "sources": [src]}
+        m = coordinator_pb2.RequestTaskResponse(reduce_task=reduce_task)
+    (report,) = scripted(Scripted(m)).reported
+    assert "counters" in report.failure.message
+    assert os.listdir(out) == [task.TEMP_DIR]
+
+
 def test_report_for_an_unknown_job_is_dropped(scripted):
     got = scripted(Scripted(map_task(), map_task(), reports=[grpc.StatusCode.NOT_FOUND]))
     assert len(got.reported) == 2 and got.registered == 1

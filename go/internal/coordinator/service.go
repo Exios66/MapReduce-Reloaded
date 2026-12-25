@@ -1,7 +1,6 @@
 package coordinator
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -77,16 +76,22 @@ func (s *Server) ListJobs(context.Context, *pb.ListJobsRequest) (*pb.ListJobsRes
 // missing names the first thing job needs that a worker with capabilities c
 // lacks, or returns "" if the worker can run it. A worker that sends no
 // capabilities is older than they are. It can run every job (ADR 0027) but
-// one whose job file is not in Go, which it would take for Go (ADR 0029).
+// one with a Python job file, a program it does not know (ADR 0029).
 func missing(c *pb.WorkerCapabilities, job *pb.JobSpec) string {
-	language := cmp.Or(job.GetProgramLanguage(), wire.LanguageGo)
-	if c == nil && (job.GetProgramSource() == "" || language == wire.LanguageGo) {
+	language := "" // of the job file, if it has one
+	switch {
+	case job.GetPythonSource() != "":
+		language = wire.LanguagePython
+	case job.GetProgramSource() != "":
+		language = wire.LanguageGo
+	}
+	if c == nil && language != wire.LanguagePython {
 		return ""
 	}
-	if job.GetProgramSource() != "" && !slices.Contains(c.GetJobFileLanguages(), language) {
+	if language != "" && !slices.Contains(c.GetJobFileLanguages(), language) {
 		return language + " job files"
 	}
-	if job.GetProgramSource() == "" && !slices.Contains(c.GetPrograms(), job.GetProgram()) {
+	if language == "" && !slices.Contains(c.GetPrograms(), job.GetProgram()) {
 		return fmt.Sprintf("program %q", job.GetProgram())
 	}
 	for _, codec := range []string{job.GetIntermediateCodec(), job.GetOutputCodec()} {

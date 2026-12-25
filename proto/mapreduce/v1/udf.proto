@@ -7,6 +7,10 @@
 // gets one reply. So neither writes while the other does, which rules out
 // deadlock, and a slow side holds the other back.
 //
+// Whatever user code does, a reply is at most 96 MiB: the worker takes no
+// longer one, as it would have to make room for it. A key and its value may
+// have 64 MiB together, and a longer write to a side file goes in pieces.
+//
 // A call may start inside another: when map output fills a sort buffer, the
 // worker answers a reply of the map call with a combine call, runs it to its
 // end, and only then answers the map call.
@@ -37,8 +41,9 @@ message UdfStart {
   // The job: its job file, parameters, and whether to use its combiner.
   JobSpec job = 1;
   TaskAttemptId attempt = 2;
-  // The split's file, as user code sees it. Empty for a reduce task.
-  string input = 3;
+  // The split's file, as user code sees it. Empty for a reduce task. A path
+  // need not be UTF-8.
+  bytes input = 3;
 }
 
 message UdfCall {

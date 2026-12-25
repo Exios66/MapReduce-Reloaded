@@ -391,7 +391,7 @@ func (w *Worker) runMap(ctx context.Context, m *pb.MapTask, log *slog.Logger, pr
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, nil, err
 	}
-	ctx = task.WithProgress(ctx, progress)
+	ctx = task.WithCheck(task.WithProgress(ctx, progress), checkCounters)
 	addr, name := w.info.GetShuffleAddress(), func(r int) string { return task.MapOutput(dir, int(id.Index), r) }
 	run := func() ([]int64, map[string]int64, error) {
 		return task.Map(ctx, spec, id, split, dir, m.GetSkipRecords(), log)
@@ -449,7 +449,7 @@ func (w *Worker) runReduce(ctx context.Context, m *pb.ReduceTask, log *slog.Logg
 		defer func() { err = errors.Join(err, r.Close()) }()
 		sources[i] = checked(kv.NewReader(read.wrap(r)), src)
 	}
-	if counts, err = task.Reduce(ctx, spec, id, sources, m.GetSkipRecords(), log); err == nil {
+	if counts, err = task.Reduce(task.WithCheck(ctx, checkCounters), spec, id, sources, m.GetSkipRecords(), log); err == nil {
 		w.stats.outputBytes.Add(uint64(max(0, counts[task.ReduceOutputBytes])))
 	}
 	return counts, err
@@ -538,15 +538,9 @@ func (w *Worker) report(id *pb.TaskAttemptId, log *slog.Logger, outputs []*pb.Pa
 		}
 		req.Outcome = &pb.ReportTaskRequest_Failure{Failure: failure}
 	} else {
-		values := make(map[string]int64, len(counts))
-		for name, n := range counts {
-			values[strings.ToValidUTF8(name, "\uFFFD")] += n
-		}
-		req.Outcome = &pb.ReportTaskRequest_Success{Success: &pb.TaskSuccess{
-			Outputs: outputs, Counters: &pb.Counters{Values: values},
-		}}
-		if n := proto.Size(req); n > maxReport {
-			return w.report(id, log, nil, nil, fmt.Errorf("the task's report is %d bytes, over %d: it has %d counters", n, maxReport, len(values)))
+		req.Outcome = &pb.ReportTaskRequest_Success{Success: &pb.TaskSuccess{Outputs: outputs, Counters: counters(counts)}}
+		if err := checkReport(req, len(counts)); err != nil {
+			return w.report(id, log, nil, nil, err)
 		}
 	}
 	return req
@@ -557,6 +551,27 @@ const (
 	maxReport  = 4_000_000 // bytes of a whole report
 	maxMessage = 10_000    // bytes of a failure's message
 )
+
+// counters returns counts as a report carries them.
+func counters(counts map[string]int64) *pb.Counters {
+	values := make(map[string]int64, len(counts))
+	for name, n := range counts {
+		values[strings.ToValidUTF8(name, "\uFFFD")] += n
+	}
+	return &pb.Counters{Values: values}
+}
+
+// checkCounters returns an error if counts alone are too big to report. The
+// attempt checks that before it commits its output, which a report that comes
+// too late could not take back.
+func checkCounters(counts map[string]int64) error { return checkReport(counters(counts), len(counts)) }
+
+func checkReport(m proto.Message, counters int) error {
+	if n := proto.Size(m); n > maxReport {
+		return fmt.Errorf("the task's report is %d bytes, over %d: it has %d counters", n, maxReport, counters)
+	}
+	return nil
+}
 
 // sendable returns s as gRPC takes it: at most maxMessage bytes, and UTF-8.
 func sendable(s string) string {

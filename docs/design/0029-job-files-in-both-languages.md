@@ -16,10 +16,12 @@ binary.
 ## Decision
 
 1. **A job file is one source file in Go or Python, sent inside the
-   `JobSpec`**, at most 1 MiB. `JobSpec.program_language` names the language.
-   `mr` takes it from the file's name, or from `-udf`. A Python job file is a
-   module that defines a `Program` named `program`, as the example programs
-   do.
+   `JobSpec`**, at most 1 MiB: Go in `program_source`, Python in
+   `python_source`. `mr` takes the language from the file's name, or from
+   `-udf`. A Python job file is a module that defines a `Program` named
+   `program`, as the example programs do. Python has a field of its own, and
+   its job a name that ends in `.py`, so that a coordinator from before this
+   decision sees a program it does not know, and not Go code.
 2. **A worker runs its own language's files in its own process.** Go is
    interpreted by Yaegi, and Python is imported.
 3. **It runs the other language's in a host**, a child process for each task
@@ -34,7 +36,10 @@ binary.
    messages of `proto/mapreduce/v1/udf.proto`, each preceded by its length.
    They take turns, and a message carries up to about 256 KiB of records. So
    there is no deadlock to design around, and a slow side holds back the
-   other: at most one batch waits.
+   other: at most one batch waits. A reply is at most 96 MiB, so that what
+   user code emits can fail its own attempt but not use up the worker's
+   memory. That leaves room for a key and a value of 64 MiB together, the
+   most that map output holds anyway.
 6. **An error names the record it is for**, so a bad record is skipped as in
    the worker's own language ([ADR 0011](0011-bad-records.md)). A host that
    dies without a word fails the attempt, with the last lines it printed.
@@ -50,7 +55,14 @@ Counters, side files and log lines travel in the same messages.
   [`python-udf.yaml`](../../deploy/compose/python-udf.yaml) runs the Go
   workers in an image that has.
 - A host can be killed, so a stuck function in one stops when its attempt is
-  cancelled, which one inside a worker does not.
+  cancelled, which one inside a worker does not. For that, `-python` must name
+  the interpreter itself, or a script that replaces itself with it (`exec`): a
+  Go worker kills only the process it started.
+- An older coordinator refuses Python job files, and one that finds such a job
+  in its log keeps it waiting. It can be cancelled there, and goes on under a
+  newer coordinator.
+- A reducer in a host cannot write one record of more than 64 MiB, which one
+  inside a worker can with text output.
 - A job file may import only what its worker has: the standard library, and
   for Python also the packages installed beside `mapreduce_reloaded`.
 - It costs time. In one container with 4 vCPUs, word count over 64 MiB (13.7
@@ -64,8 +76,8 @@ Counters, side files and log lines travel in the same messages.
   combiner, and from 13.5 s to 14.9 s without it (medians of three runs).
 - Tasks may share a process or not, so functions must not rely on variables
   that they change. A worker loads a Python file afresh for each attempt, but
-  keeps a compiled Go one, and local mode runs all of a job's tasks on one
-  copy. Python's `hash()` differs between processes, so a partitioner must not
+  keeps a compiled Go one. Local mode runs all tasks of a Go job file on one
+  copy, but each task of a Python one in a host of its own. Python's `hash()` differs between processes, so a partitioner must not
   use it.
 - What user code logs reaches the worker with the host's next message, so the
   last lines of a host that is killed can be lost.

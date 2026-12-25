@@ -529,8 +529,8 @@ cut a release.
 
 - Workers: a task whose error message or counter name is not valid UTF-8 is
   reported like any other, and one whose error or counters are over gRPC's 4 MiB
-  fails. Before, the worker could register again for ever, or exit, and the job
-  never ended (#381).
+  fails before it writes any output. Before, the worker could register again for
+  ever, or exit, and the job never ended (#381).
 - Python local mode and worker: a partitioner that returns a number out of range
   fails the record, as in Go. Before, -1 meant the last partition (#381).
 - Client: `mr submit -wait` goes on waiting while the coordinator restarts,

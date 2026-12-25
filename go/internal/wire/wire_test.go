@@ -130,7 +130,7 @@ func (logContext) Input() string        { return "" }
 // worker's, or, with none, only names itself (ADR 0029).
 func TestPythonJobFile(t *testing.T) {
 	m := &pb.JobSpec{
-		Program: "wc.py", ProgramLanguage: LanguagePython, ProgramSource: "not checked", UseCombiner: true,
+		Program: "wc.py", PythonSource: "not checked", UseCombiner: true,
 		Inputs: []string{"file:///in"}, Output: "file:///out", NumReduceTasks: 1,
 	}
 	for _, host := range [][]string{nil, {"/no/such/interpreter"}} {
@@ -146,13 +146,18 @@ func TestPythonJobFile(t *testing.T) {
 			t.Errorf("with host %v: %v", host, err)
 		}
 	}
-	m.ProgramSource = strings.Repeat("#", jobfile.MaxSize+1)
-	if _, err := JobSpec(m, nil); err == nil || !strings.Contains(err.Error(), "the limit is 1 MiB") {
-		t.Errorf("a big job file: %v", err)
-	}
-	m.ProgramLanguage = "ruby"
-	if _, err := JobSpec(m, nil); err == nil || !strings.Contains(err.Error(), `unknown job file language "ruby"`) {
-		t.Errorf("got %v", err)
+	for _, bad := range []struct {
+		want string
+		job  *pb.JobSpec
+	}{
+		{"the limit is 1 MiB", &pb.JobSpec{Program: "x.py", PythonSource: strings.Repeat("#", jobfile.MaxSize+1)}},
+		{"both a Go and a Python job file", &pb.JobSpec{Program: "x.py", PythonSource: "x", ProgramSource: "package job"}},
+		// An older coordinator would run its own program of that name.
+		{"must end in .py", &pb.JobSpec{Program: "wordcount", PythonSource: "x"}},
+	} {
+		if _, err := JobSpec(bad.job, nil); err == nil || !strings.Contains(err.Error(), bad.want) {
+			t.Errorf("got %v, want %q", err, bad.want)
+		}
 	}
 }
 

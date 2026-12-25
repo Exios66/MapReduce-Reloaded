@@ -247,6 +247,7 @@ class Worker:
             job=job if stored else None,
             skip=m.skip_records,
             scope=scope,
+            check=check_counters,
             progress=progress,
             logger=log,
         )
@@ -288,7 +289,13 @@ class Worker:
                 for src in m.sources
             ]
             counts = task.run_reduce(
-                spec, id, sources, skip=m.skip_records, scope=scope, logger=log
+                spec,
+                id,
+                sources,
+                skip=m.skip_records,
+                scope=scope,
+                check=check_counters,
+                logger=log,
             )
         success = coordinator_pb2.TaskSuccess(counters={"values": counts})
         self.stats.add("reduce_output_bytes", max(0, counts.get(task.REDUCE_OUTPUT_BYTES, 0)))
@@ -446,10 +453,7 @@ class _Session:
         try:
             with self._worker.stats.running(kind):
                 report.success.CopyFrom(run(m, scope, log, self._current.advance))
-                if (n := report.ByteSize()) > MAX_REPORT:
-                    names = len(report.success.counters.values)
-                    why = f"over {MAX_REPORT}: it has {names} counters"
-                    raise ValueError(f"the task's report is {n} bytes, {why}")
+                check_report(report, len(report.success.counters.values))
         except BaseException as e:  # user code may raise anything, even SystemExit
             err = e
         stopped = self._current.end()
@@ -489,6 +493,19 @@ class _Session:
             self._current.stop(resp.cancel)
             if resp.HasField("active_jobs"):
                 self._worker.prune(list(resp.active_jobs.job_ids), sent)
+
+
+def check_counters(counts: dict[str, int]) -> None:
+    """Raises ValueError if counts alone are too big to report. The attempt
+    checks that before it commits its output, which a report that comes too
+    late could not take back."""
+    check_report(coordinator_pb2.TaskSuccess(counters={"values": counts}), len(counts))
+
+
+def check_report(m, counters: int) -> None:
+    if (n := m.ByteSize()) > MAX_REPORT:
+        why = f"over {MAX_REPORT}: it has {counters} counters"
+        raise ValueError(f"the task's report is {n} bytes, {why}")
 
 
 def failure(e: BaseException) -> coordinator_pb2.TaskFailure:

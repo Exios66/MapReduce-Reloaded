@@ -38,8 +38,8 @@ class UdfStart(_message.Message):
     INPUT_FIELD_NUMBER: _ClassVar[int]
     job: _types_pb2.JobSpec
     attempt: _types_pb2.TaskAttemptId
-    input: str
-    def __init__(self, job: _Optional[_Union[_types_pb2.JobSpec, _Mapping]] = ..., attempt: _Optional[_Union[_types_pb2.TaskAttemptId, _Mapping]] = ..., input: _Optional[str] = ...) -> None: ...
+    input: bytes
+    def __init__(self, job: _Optional[_Union[_types_pb2.JobSpec, _Mapping]] = ..., attempt: _Optional[_Union[_types_pb2.TaskAttemptId, _Mapping]] = ..., input: _Optional[bytes] = ...) -> None: ...
 
 class UdfCall(_message.Message):
     __slots__ = ("function", "skip")

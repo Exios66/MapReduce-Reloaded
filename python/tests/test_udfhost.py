@@ -51,9 +51,7 @@ program = Program(m, r, combiner=total, partitioner=lambda k, r: len(k) % r)
 def job(source=JOB, **fields):
     """Returns the job message of a job file."""
     fields = {"num_reduce_tasks": 1, "use_combiner": True, "params": {"mark": "!"}} | fields
-    return types_pb2.JobSpec(
-        program="job.py", program_source=source, program_language="python", **fields
-    )
+    return types_pb2.JobSpec(program="job.py", python_source=source, **fields)
 
 
 def opened(source=JOB, command=HOST, scope=None, ctx=None, **fields):
@@ -226,6 +224,44 @@ def test_a_host_that_breaks_the_protocol(replies, error, message):
             list(host.call(udfhost.MAP, [(b"", b"a")]))
 
 
+@pytest.mark.parametrize("size", [2**32 - 1, udfhost.MAX_REPLY + 1])
+def test_a_reply_has_a_limit(size):
+    """The worker does not make room for whatever a host says it will send, and
+    does not wait for it."""
+    lying = FAKE.replace("[REPLIES]", "[UdfReply(ready=UdfReady())]")
+    lying += f"sys.stdout.buffer.write(struct.pack('>I', {size}))\nsys.stdout.buffer.flush()\n"
+    lying += "import time; time.sleep(60)\n"
+    began = time.monotonic()
+    with pytest.raises(udfhost.HostError, match=f"a message of {size} bytes"):
+        with opened(command=[sys.executable, "-c", lying]) as host:
+            list(host.call(udfhost.MAP, [(b"", b"a")]))
+    assert time.monotonic() - began < udfhost.EXIT_GRACE
+
+
+def test_a_path_need_not_be_utf_8():
+    source = JOB.replace('ctx.count("lines")', "import os; yield os.fsencode(ctx.input), b''")
+    ctx = Context(TaskID("map", 0), input=os.fsdecode(b"/in/caf\xe9"))
+    with opened(source, ctx=ctx) as host:
+        assert [k for _, k, _ in host.call(udfhost.MAP, [(b"", b"")])] == [b"/in/caf\xe9"]
+
+
+def test_a_long_line_is_logged_whole(caplog):
+    """In parts, which split no character and lose no space."""
+    caplog.set_level(logging.INFO)
+    n = udfhost.MAX_LINE
+    line = f'b"x" * {n - 1} + b"\\xe2\\x82\\xac and" + b" " * {n} + b".\\xe2"'
+    say = f"import sys; sys.stderr.buffer.write({line})"
+    with pytest.raises(udfhost.HostError):
+        with opened(command=[sys.executable, "-c", say], ctx=logged()):
+            pass
+    parts = [r.message for r in caplog.records]
+    assert len(parts) == 3 and "".join(parts) == eval(line).decode(errors="backslashreplace")
+
+
+def logged():
+    return Context(TaskID("map", 0), logger=logging.getLogger("attempt"))
+
+
 def test_a_host_that_has_gone_before_the_next_request():
     source = "import os, threading\nthreading.Timer(0.2, os._exit, [3]).start()\n" + JOB
     with pytest.raises(udfhost.HostError, match="ended early: exit status 3"):
@@ -294,6 +330,35 @@ def test_a_cancel_ends_user_code():
             threading.Timer(0.1, scope.cancel).start()
             list(host.call(udfhost.MAP, [(b"", b"")]))
     assert time.monotonic() - began < 30
+
+
+def test_a_cancel_ends_a_host_that_a_script_started(tmp_path):
+    """Its end alone would leave the host with the worker's pipes, and the
+    worker waiting."""
+    pid = tmp_path / "pid"
+    source = JOB.replace(
+        'ctx.count("lines")', f"import os, time; open({str(pid)!r}, 'w').write(str(os.getpid()))"
+    ).replace("for w in", "time.sleep(60)\n    for w in")
+    scope, began = Scope(), time.monotonic()
+    command = ["sh", "-c", '"$@"; exit $?', "sh", *HOST]
+
+    def cancel():
+        while not (pid.exists() and pid.read_text()) and time.monotonic() - began < 30:
+            time.sleep(0.005)
+        scope.cancel()
+
+    threading.Thread(target=cancel).start()
+    with pytest.raises(Cancelled):
+        with opened(source, command, scope) as host:
+            list(host.call(udfhost.MAP, [(b"", b"")]))
+    assert time.monotonic() - began < 30
+    for _ in range(200):  # it may take a while to be gone
+        try:
+            os.kill(int(pid.read_text()), 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.01)
+    pytest.fail("the host still runs")
 
 
 def test_close_does_not_wait_for_what_user_code_left_running(monkeypatch):

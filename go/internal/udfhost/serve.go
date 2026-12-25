@@ -53,12 +53,22 @@ func Serve(in io.Reader, out io.Writer) error {
 		// Its output is no use now, but its log says how it came to fail.
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return errors.Join(err, writeMessage(out, &pb.UdfReply{Logs: s.pending.Logs, Next: &pb.UdfReply_Failure{
-			Failure: &pb.UdfFailure{Message: strings.ToValidUTF8(f.Message, "\uFFFD"), Record: f.Record, Fatal: f.Fatal},
-		}}))
+		message := strings.ToValidUTF8(f.Message[:min(len(f.Message), maxFailure)], "\uFFFD")
+		reply := &pb.UdfReply{Logs: s.pending.Logs, Next: &pb.UdfReply_Failure{
+			Failure: &pb.UdfFailure{Message: message, Record: f.Record, Fatal: f.Fatal},
+		}}
+		sent := writeMessage(out, reply, maxPair+replyRoom)
+		if errors.Is(sent, errTooLong) { // the log is
+			reply.Logs = nil
+			sent = writeMessage(out, reply, maxPair+replyRoom)
+		}
+		return errors.Join(err, sent)
 	}
 	return err
 }
+
+// maxFailure is the most bytes of an error's message that are sent.
+const maxFailure = 64 << 10
 
 // server is the host's side of an attempt, and the api.Context of its user
 // code. The program runs on the goroutine that serves the worker, so only
@@ -84,7 +94,7 @@ type server struct {
 
 func (s *server) serve() error {
 	req := &pb.UdfRequest{}
-	if err := readMessage(s.in, req); err != nil {
+	if err := readMessage(s.in, req, maxRequest); err != nil {
 		return err
 	}
 	if req.GetStart() == nil {
@@ -95,11 +105,11 @@ func (s *server) serve() error {
 		if err != nil {
 			return err
 		}
-		if err = writeMessage(s.out, reply); err != nil {
+		if err = s.send(reply); err != nil {
 			return err
 		}
 		req := &pb.UdfRequest{}
-		if err = readMessage(s.in, req); errors.Is(err, io.EOF) {
+		if err = readMessage(s.in, req, maxRequest); errors.Is(err, io.EOF) {
 			return nil
 		} else if err != nil {
 			return err
@@ -122,13 +132,22 @@ func (s *server) start(m *pb.UdfStart) (*pb.UdfReply, error) {
 	if m.GetJob().GetPartitioner() == "" {
 		s.partitioner = s.program.Partitioner
 	}
-	s.r, s.params, s.input = m.GetJob().GetNumReduceTasks(), m.GetJob().GetParams(), m.GetInput()
+	s.r, s.params, s.input = m.GetJob().GetNumReduceTasks(), m.GetJob().GetParams(), string(m.GetInput())
 	s.task = api.TaskID{Kind: api.MapTask, Index: m.GetAttempt().GetTask().GetIndex(), Attempt: m.GetAttempt().GetAttempt()}
 	if m.GetAttempt().GetTask().GetKind() == pb.TaskKind_TASK_KIND_REDUCE {
 		s.task.Kind = api.ReduceTask
 	}
 	s.logger = slog.New(&logHandler{add: s.log})
 	return s.reply(&pb.UdfReply{Next: &pb.UdfReply_Ready{Ready: &pb.UdfReady{HasCombiner: s.program.Combiner != nil}}}), nil
+}
+
+// send sends a reply. One that is too long is a Failure.
+func (s *server) send(r *pb.UdfReply) error {
+	err := writeMessage(s.out, r, maxPair+replyRoom)
+	if errors.Is(err, errTooLong) {
+		return &Failure{Message: err.Error()}
+	}
+	return err
 }
 
 // reply returns r with everything pending added to it.
@@ -146,10 +165,10 @@ func (s *server) reply(r *pb.UdfReply) *pb.UdfReply {
 func (s *server) exchange(r *pb.UdfReply) (*pb.UdfRequest, error) {
 	for s.broken == nil {
 		req := &pb.UdfRequest{}
-		if s.broken = writeMessage(s.out, r); s.broken != nil {
+		if s.broken = s.send(r); s.broken != nil {
 			break
 		}
-		if s.broken = readMessage(s.in, req); s.broken != nil {
+		if s.broken = readMessage(s.in, req, maxRequest); s.broken != nil {
 			break
 		}
 		if req.GetCall() == nil {
@@ -290,9 +309,12 @@ func (o *output) Emit(key, value []byte) error {
 	if o.only && !bytes.Equal(o.key, key) {
 		return fmt.Errorf("combiner emitted key %q while combining %q", key, o.key)
 	}
+	if n := len(key) + len(value); n > maxPair { // a panic, as the mapper may ignore an error
+		panic(fmt.Sprintf("a key and its value have %d bytes; the most is %d", n, maxPair))
+	}
 	if o.partitioner != nil {
 		p := o.partitioner.Partition(key, o.s.r)
-		if p >= o.s.r { // a panic, as the mapper may ignore an error
+		if p >= o.s.r { // a panic, as above
 			panic(fmt.Sprintf("the partitioner returned %d; there are %d partitions", p, o.s.r))
 		}
 		o.r.Partitions = append(o.r.Partitions, p)
@@ -351,7 +373,21 @@ type sideFile struct {
 	name string
 }
 
+// Write sends much data in pieces, as a reply has a limit.
 func (f *sideFile) Write(p []byte) (int, error) {
+	n := 0
+	for ; len(p)-n > flushBytes; n += flushBytes {
+		if err := f.write(p[n : n+flushBytes]); err != nil {
+			return n, err
+		}
+	}
+	if err := f.write(p[n:]); err != nil {
+		return n, err
+	}
+	return len(p), nil
+}
+
+func (f *sideFile) write(p []byte) error {
 	s := f.s
 	if n := len(s.pending.SideOutputs); n > 0 && s.pending.SideOutputs[n-1].Name == f.name {
 		s.pending.SideOutputs[n-1].Data = append(s.pending.SideOutputs[n-1].Data, p...)
@@ -362,10 +398,10 @@ func (f *sideFile) Write(p []byte) (int, error) {
 		// Without the output gathered so far, so that no combine call can
 		// come back while user code is inside a write.
 		if _, err := s.exchange(s.reply(&pb.UdfReply{})); err != nil {
-			return 0, err
+			return err
 		}
 	}
-	return len(p), nil
+	return nil
 }
 
 // logHandler passes on each record as a level and one line: its message and

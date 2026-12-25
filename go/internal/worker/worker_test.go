@@ -8,6 +8,8 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -70,6 +72,65 @@ func TestReportCanBeSent(t *testing.T) {
 	}
 	if got := w.report(nil, log, nil, counts, nil); !strings.Contains(got.GetFailure().GetMessage(), "counters") {
 		t.Errorf("a report of %d bytes is not a failure that names the counters", proto.Size(got))
+	}
+}
+
+// An attempt with too many counters to report fails before it commits its
+// output, which would keep the job from running again.
+func TestTooManyCountersCommitNothing(t *testing.T) {
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
+	if err := errors.Join(os.WriteFile(in, []byte("a\n"), 0o644), task.Setup(t.Context(), out)); err != nil {
+		t.Fatal(err)
+	}
+	const count = `
+	f, err := ctx.SideOutput("side")
+	if err != nil {
+		return err
+	}
+	for i := 0; i < 400000; i++ {
+		ctx.Count(strconv.Itoa(i)+"-word", 1)
+	}
+	_, err = f.Write(key)
+	return err
+}
+`
+	job := &pb.JobSpec{
+		Program: "x.go", Inputs: []string{in}, Output: out, NumReduceTasks: 1,
+		ProgramSource: `package job
+
+import (
+	"strconv"
+
+	"mapreduce/api"
+)
+
+func Map(ctx api.Context, key, value []byte, emit api.Emitter) error {` + count + `
+func Reduce(ctx api.Context, key []byte, values func(yield func([]byte) bool), emit api.Emitter) error {` + count,
+	}
+	attempt := func(kind pb.TaskKind) *pb.TaskAttemptId {
+		return &pb.TaskAttemptId{Task: &pb.TaskId{JobId: "job-1", Kind: kind}}
+	}
+	mapOutput := filepath.Join(dir, "m")
+	f, err := os.Create(mapOutput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kvs := kv.NewWriter(f)
+	if err := errors.Join(kvs.Write([]byte("a"), nil), kvs.Close(), f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	w, log := New(nil, filepath.Join(dir, "work"), &pb.WorkerInfo{}), slog.New(slog.DiscardHandler)
+	_, _, mapErr := w.runMap(t.Context(), &pb.MapTask{Attempt: attempt(pb.TaskKind_TASK_KIND_MAP), Job: job, Split: &pb.InputSplit{Uri: in, Length: 2}}, log, nil)
+	_, reduceErr := w.runReduce(t.Context(), &pb.ReduceTask{Attempt: attempt(pb.TaskKind_TASK_KIND_REDUCE), Job: job, Sources: []*pb.PartitionLocation{{Uri: mapOutput}}}, log, nil)
+	for _, err := range []error{mapErr, reduceErr} {
+		if err == nil || !strings.Contains(err.Error(), "counters") {
+			t.Errorf("got %v; want an error that names the counters", err)
+		}
+	}
+	left, err := filepath.Glob(filepath.Join(out, "*"))
+	if err != nil || len(left) != 1 || filepath.Base(left[0]) != task.TempDir {
+		t.Errorf("left %v, %v; want only %s", left, err, task.TempDir)
 	}
 }
 

@@ -10,6 +10,7 @@ package udfhost
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 
@@ -36,31 +37,52 @@ var flushBytes = 256 << 10
 // this much to hold.
 const pairBytes = 16
 
-// maxMessage bounds what a message's length may claim: what protobuf allows.
-const maxMessage = 1<<31 - 1
+// maxPair is the most bytes a key and its value may have together: what an
+// MRKV file holds (kv.MaxBlockSize), so map output has the limit anyway. A
+// variable for the tests.
+var maxPair = 64 << 20
 
-func writeMessage(w io.Writer, m proto.Message) error {
-	b, err := proto.MarshalOptions{}.MarshalAppend(make([]byte, 4, 4+proto.Size(m)), m)
+// replyRoom is how much longer than a pair of maxPair a reply may be: it also
+// carries what user code counted and logged since the last one. The worker
+// must make room for a whole reply, so it takes no longer one.
+const replyRoom = 32 << 20
+
+// maxRequest is the longest request: what protobuf allows. The records in it
+// come from the job's input, which no host can make longer.
+const maxRequest = 1<<31 - 1
+
+// errTooLong is the error of a message over its limit.
+var errTooLong = errors.New("the job's functions sent too much at once")
+
+func tooLong(size, most int) error {
+	return fmt.Errorf("%w: a message of %d bytes; the most is %d", errTooLong, size, most)
+}
+
+// writeMessage writes m unless it is longer than most.
+func writeMessage(w io.Writer, m proto.Message, most int) error {
+	size := proto.Size(m)
+	if size > most {
+		return tooLong(size, most)
+	}
+	b, err := proto.MarshalOptions{}.MarshalAppend(make([]byte, 4, 4+size), m)
 	if err != nil {
 		return err
-	}
-	if len(b)-4 > maxMessage {
-		return fmt.Errorf("udfhost: a message of %d bytes is too big", len(b)-4)
 	}
 	binary.BigEndian.PutUint32(b, uint32(len(b)-4))
 	_, err = w.Write(b)
 	return err
 }
 
-// readMessage returns io.EOF if there is no other message.
-func readMessage(r io.Reader, m proto.Message) error {
+// readMessage returns io.EOF if there is no other message. It refuses one
+// longer than most before it makes room for it.
+func readMessage(r io.Reader, m proto.Message, most int) error {
 	var head [4]byte
 	if _, err := io.ReadFull(r, head[:]); err != nil {
 		return err
 	}
-	size := binary.BigEndian.Uint32(head[:])
-	if size > maxMessage {
-		return fmt.Errorf("udfhost: a message of %d bytes is too big", size)
+	size := int(binary.BigEndian.Uint32(head[:]))
+	if size > most {
+		return tooLong(size, most)
 	}
 	b := make([]byte, size)
 	if _, err := io.ReadFull(r, b); err != nil {

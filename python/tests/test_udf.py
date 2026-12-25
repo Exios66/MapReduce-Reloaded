@@ -38,10 +38,8 @@ MAP, COMBINE, REDUCE = (
 Records = udf_pb2.UdfRecords
 
 
-def start(source, kind=types_pb2.TASK_KIND_MAP, input="/in/a.txt", **job):
-    job = types_pb2.JobSpec(
-        program="job.py", program_source=source, program_language="python", **job
-    )
+def start(source, kind=types_pb2.TASK_KIND_MAP, input=b"/in/a.txt", **job):
+    job = types_pb2.JobSpec(program="job.py", python_source=source, **job)
     id = types_pb2.TaskAttemptId(task=types_pb2.TaskId(job_id="job-1", kind=kind, index=3))
     return udf_pb2.UdfRequest(start=udf_pb2.UdfStart(job=job, attempt=id, input=input))
 
@@ -199,12 +197,14 @@ def test_a_side_output_nobody_writes_to_is_still_created_and_big_ones_do_not_pil
         start(src, params={"p": "q"}),
         call(MAP),
         records(keys=[b"0", b"1"], values=[b"x", b"y"], last=True),
-        *[PROCEED] * 4,  # for each record, its side output and then its output
+        *[PROCEED] * 8,  # for each record, its side output in pieces and then its output
         call(REDUCE),
         records(keys=[b"k"], values=[b""], counts=[1], last=True),
     )
     assert status == 0
-    assert max(sum(len(s.data) for s in r.side_outputs) for r in got) == 30
+    assert max(sum(len(s.data) for s in r.side_outputs) for r in got) == 10
+    side = b"".join(s.data for r in got for s in r.side_outputs if s.name != "e")
+    assert side == b"x" * 30 + b"y" * 30
     assert [(s.name, s.data) for s in got[-1].side_outputs] == [("e", b"")]
 
 
@@ -277,6 +277,40 @@ def test_a_job_file_that_does_not_load_is_fatal():
 def test_a_machines_error_at_load_is_not_fatal(error):
     got, status = host(start(f"raise {error}"))
     assert status == 1 and not got[0].failure.fatal
+
+
+@pytest.mark.parametrize(
+    "code, why, record",
+    [
+        ("yield w, bytes(1000)", "a key and its value have 1001 bytes; the most is 1000", 0),
+        ("ctx.logger.info('x' * 3000)", "sent too much at once: a message of 30", None),
+        ("ctx.logger.info('x' * 3000); raise KeyError('boom')", "KeyError: 'boom'", 0),
+        ("raise KeyError('x' * 10**6)", "KeyError: 'xxx", 0),
+    ],
+)
+def test_what_is_too_much_for_a_reply_fails_the_attempt(monkeypatch, code, why, record):
+    """The worker takes no longer a reply: it would have to make room for it."""
+    monkeypatch.setattr(udf, "MAX_PAIR", 1000)
+    monkeypatch.setattr(udf, "MAX_REPLY", 2000)
+    monkeypatch.setattr(udf, "MAX_FAILURE", 1000)
+    source = WORDS.replace('yield w, b"1"', code)
+    assert source != WORDS
+    got, status = one(source)
+    assert status == 1 and why in got.failure.message
+    assert len(got.failure.message) <= 1000
+    assert (got.failure.record if got.failure.HasField("record") else None) == record
+
+
+def test_a_path_need_not_be_utf_8():
+    source = CONTEXT.replace(
+        "yield ctx.params", "yield os.fsencode(ctx.input), b''; yield ctx.params"
+    )
+    got, _ = host(
+        start("import os\n" + source, params={"p": "q"}, input=b"/in/caf\xe9"),
+        call(MAP),
+        records(keys=[b"0"], values=[b"x"], last=True),
+    )
+    assert pairs(got[-1])[0] == (b"/in/caf\xe9", b"")
 
 
 def test_a_protocol_error_is_not_the_users():

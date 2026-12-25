@@ -7,7 +7,10 @@ host's standard input and output, in turns and many records at a time. udf.py
 is the host for Python job files, which Go workers start.
 """
 
+import codecs
 import logging
+import os
+import signal
 import struct
 import subprocess
 import threading
@@ -30,6 +33,9 @@ REDUCE = udf_pb2.UDF_FUNCTION_REDUCE
 # counts for besides its own.
 FLUSH_BYTES = 256 << 10
 PAIR_BYTES = 16
+
+# The most bytes of a reply, as the hosts': the worker makes no room for more.
+MAX_REPLY = 96 << 20
 
 # How long a host whose work is done may take to exit, in seconds.
 EXIT_GRACE = 5.0
@@ -141,10 +147,11 @@ class Host:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                process_group=0,  # for _kill
             )
         except OSError as e:
             raise HostError(f"starting the host of {code.job.program}: {e}") from e
-        self._forget = scope.on_cancel(self._p.kill)
+        self._forget = scope.on_cancel(self._kill)
         self._tail: deque[str] = deque(maxlen=TAIL_LINES)
         self._log = threading.Thread(target=self._log_stderr, daemon=True)
         self._log.start()
@@ -155,8 +162,7 @@ class Host:
         id = types_pb2.TaskAttemptId(
             task=types_pb2.TaskId(kind=_KINDS[task.kind], index=task.index), attempt=task.attempt
         )
-        # A path may hold what UTF-8 cannot.
-        input = self._ctx.input.encode(errors="replace").decode()
+        input = self._ctx.input.encode(errors="surrogateescape")
         reply = self._exchange(
             udf_pb2.UdfRequest(start=udf_pb2.UdfStart(job=self._job, attempt=id, input=input))
         )
@@ -169,9 +175,17 @@ class Host:
         """Ends the host, and returns once it has exited."""
         self._forget()
         if self._unfinished:
-            self._p.kill()  # it is not waiting for the end of its input
+            self._kill()  # it is not waiting for the end of its input
         self._end()
         self._p.stdout.close()
+
+    def _kill(self) -> None:
+        """Kills the host and what it started. The process this one started may
+        be a script that started the host, which would otherwise keep the
+        pipes open, and the worker waiting."""
+        if self._p.returncode is None:
+            with suppress(ProcessLookupError):
+                os.killpg(self._p.pid, signal.SIGKILL)
 
     def _end(self) -> int:
         """Closes the host's input, which tells it that there is no more to
@@ -181,15 +195,20 @@ class Host:
         try:
             code = self._p.wait(EXIT_GRACE)
         except subprocess.TimeoutExpired:
-            self._p.kill()
+            self._kill()
             code = self._p.wait()
         self._log.join(LOG_GRACE)
         return code
 
     def _log_stderr(self) -> None:
+        """Logs each line, a long one in parts. A part may end in the middle of
+        a character, whose rest then comes with the next."""
+        decode = codecs.getincrementaldecoder("utf-8")("backslashreplace").decode
         with self._p.stderr as f:
             for line in iter(partial(f.readline, MAX_LINE), b""):
-                if text := line.decode(errors="backslashreplace").rstrip():
+                ended = len(line) < MAX_LINE or line.endswith(b"\n")
+                text = decode(line, ended)
+                if text := text.rstrip() if ended else text:
                     self._tail.append(text[:TAIL_CHARS])
                     self._ctx.logger.info("%s", text)
 
@@ -204,6 +223,9 @@ class Host:
             self._p.stdin.flush()
             head = f.read(4)
             size = struct.unpack(">I", head)[0] if len(head) == 4 else 0
+            if size > MAX_REPLY:
+                why = f"sent a message of {size} bytes; the most is {MAX_REPLY}"
+                raise HostError(f"the job file's process {why}")
             data = f.read(size)
         except OSError:  # its last words are on its standard error
             head = b""

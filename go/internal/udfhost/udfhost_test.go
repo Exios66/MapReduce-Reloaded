@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/proto"
 
@@ -28,10 +29,16 @@ func TestMain(m *testing.M) {
 		if os.Getenv("UDFHOST_TEST_FLUSH") != "" {
 			flushBytes = 1
 		}
+		if os.Getenv("UDFHOST_TEST_PAIR") != "" {
+			maxPair = testPair
+		}
 		os.Exit(Main(os.Args[1:]))
 	}
 	os.Exit(m.Run())
 }
+
+// testPair is maxPair in a test that sets UDFHOST_TEST_PAIR.
+const testPair = 1 << 20
 
 const words = `package job
 
@@ -71,17 +78,18 @@ type testContext struct {
 	logged *bytes.Buffer
 	params map[string]string
 	task   api.TaskID
+	input  string
 }
 
 func newTestContext() *testContext {
-	c := &testContext{counts: map[string]int64{}, side: map[string]*bytes.Buffer{}, logged: &bytes.Buffer{}, task: api.TaskID{Kind: api.MapTask, Index: 3, Attempt: 1}}
+	c := &testContext{counts: map[string]int64{}, side: map[string]*bytes.Buffer{}, logged: &bytes.Buffer{}, input: "/in/a.txt", task: api.TaskID{Kind: api.MapTask, Index: 3, Attempt: 1}}
 	c.log = slog.New(slog.NewTextHandler(c.logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	return c
 }
 
 func (c *testContext) Task() api.TaskID         { return c.task }
 func (c *testContext) Param(name string) string { return c.params[name] }
-func (c *testContext) Input() string            { return "/in/a.txt" }
+func (c *testContext) Input() string            { return c.input }
 func (c *testContext) Count(n string, d int64)  { c.counts[n] += d }
 func (c *testContext) Logger() *slog.Logger     { return c.log }
 func (c *testContext) SideOutput(name string) (io.Writer, error) {
@@ -391,8 +399,99 @@ func TestLargeSideOutputIsSentAsItGrows(t *testing.T) {
 	}
 }
 
+// inMap returns the word count with code at the start of its map function.
+func inMap(code string) string { return strings.Replace(words, "for _, w", code+"\n\tfor _, w", 1) }
+
+// TestWhatOneRecordMaySend checks that user code can fail only its own
+// attempt with too much data, and that only a pair has a limit.
+func TestWhatOneRecordMaySend(t *testing.T) {
+	defer func(n int) { maxPair = n }(maxPair)
+	maxPair = testPair
+	t.Setenv("UDFHOST_TEST_PAIR", "1")
+	const big = 40 << 20 // more than a reply may then hold
+	run := func(code string) (*testContext, error) {
+		tc := newTestContext()
+		h := mustOpen(t, tc, &pb.JobSpec{ProgramSource: strings.Replace(inMap(code), `"strconv"`, "\"strconv\"\n\t\"strings\"", 1) + "\nvar _ = strings.Repeat\n"})
+		emit, _ := collect()
+		return tc, h.Call(Map, recs("0=a"), nil, emit)
+	}
+	tc, err := run(fmt.Sprintf(`f, _ := ctx.SideOutput("side"); if _, err := f.Write(make([]byte, %d)); err != nil { return err }`, big))
+	if err != nil || tc.side["side"].Len() != big {
+		t.Errorf("a big write to a side file: %v", err)
+	}
+	if _, err = run(fmt.Sprintf(`ctx.Logger().Info(strings.Repeat("x", %d))`, big)); !errors.As(err, new(*Failure)) || !strings.Contains(err.Error(), "sent too much at once") {
+		t.Errorf("a big log: %v", err)
+	}
+	if _, err = run(fmt.Sprintf(`ctx.Logger().Info(strings.Repeat("x", %d)); panic("boom")`, big)); err == nil || err.Error() != "panic: boom" {
+		t.Errorf("a big log before a panic: %v", err)
+	}
+	for code, want := range map[string]string{
+		fmt.Sprintf(`out.Emit(key, make([]byte, %d))`, testPair): "the most is 1048576",
+		fmt.Sprintf(`panic(strings.Repeat("x", %d))`, big):       "panic: xxx",
+	} {
+		_, err := run(code)
+		var f *Failure
+		if !errors.As(err, &f) || f.Record == nil || !strings.Contains(f.Message, want) || len(f.Message) > maxFailure {
+			t.Errorf("%s: %.200v", code, err)
+		}
+	}
+}
+
+// TestAReplyHasALimit checks that the worker does not make room for whatever
+// a host says that it will send, and does not wait for it.
+func TestAReplyHasALimit(t *testing.T) {
+	host := Program(&pb.JobSpec{Program: "x"}, []string{"sh", "-c", ready + `; printf '\177\0\0\0'; sleep 60`})
+	h, err := Open(context.Background(), host, newTestContext())
+	if err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	emit, _ := collect()
+	err = h.Call(Map, recs("0=a"), nil, emit)
+	h.Close()
+	if d := time.Since(began); err == nil || !strings.Contains(err.Error(), "a message of 2130706432 bytes") || d > 4*time.Second {
+		t.Errorf("got %v after %v", err, d)
+	}
+}
+
+// A path is bytes, and need not be UTF-8.
+func TestInputIsPassedOnAsItIs(t *testing.T) {
+	tc := newTestContext()
+	tc.input = "/in/caf\xe9.txt"
+	h := mustOpen(t, tc, &pb.JobSpec{ProgramSource: inMap(`out.Emit([]byte(ctx.Input()), nil)`)})
+	emit, got := collect()
+	if err := h.Call(Map, recs("0="), nil, emit); err != nil || !slices.Equal(*got, []string{tc.input + "="}) {
+		t.Errorf("got %q, %v", *got, err)
+	}
+}
+
+// TestLongLines checks that a line too long to log at once is logged whole,
+// in parts that split no character.
+func TestLongLines(t *testing.T) {
+	for _, line := range []string{
+		strings.Repeat("x", tailBytes-1) + "é and more",
+		strings.Repeat("x", tailBytes-1) + "\rand more",
+		strings.Repeat("€", tailBytes),
+		strings.Repeat("\xff", 2*tailBytes+1),
+	} {
+		var got strings.Builder
+		l := &lineLogger{log: slog.New(&logHandler{add: func(_, m string) {
+			got.WriteString(strings.TrimSuffix(m, " stream=stderr"))
+			if len(m) > 2*tailBytes || strings.HasPrefix(line, "€") && !utf8.ValidString(m) {
+				t.Errorf("a part of %d bytes: %q", len(m), m)
+			}
+		}})}
+		for i := range len(line) {
+			_, _ = l.Write([]byte{line[i]})
+		}
+		_, _ = l.Write([]byte("\n"))
+		if got.String() != line {
+			t.Errorf("%.5q: got %d bytes, want %d", line, got.Len(), len(line))
+		}
+	}
+}
+
 func TestFailures(t *testing.T) {
-	inMap := func(code string) string { return strings.Replace(words, "for _, w", code+"\n\tfor _, w", 1) }
 	withFmt := func(src string) string {
 		return strings.Replace(src, `"strconv"`, "\"errors\"\n\t\"os\"\n\t\"strconv\"", 1)
 	}
@@ -523,9 +622,9 @@ func TestAProgramInThisProcessNeedsNoHost(t *testing.T) {
 }
 
 func TestNoHostForTheLanguage(t *testing.T) {
-	p := Program(&pb.JobSpec{Program: "wc.x", ProgramLanguage: "x"}, nil)
+	p := Program(&pb.JobSpec{Program: "wc.x"}, nil)
 	_, err := Open(context.Background(), p, newTestContext())
-	if err == nil || !strings.Contains(err.Error(), "wc.x is a x job file") {
+	if err == nil || !strings.Contains(err.Error(), "wc.x is a job file in another language") {
 		t.Errorf("Open: %v", err)
 	}
 	if err := errors.Join(p.Mapper.Map(nil, nil, nil, nil), p.Reducer.Reduce(nil, nil, nil, nil)); err == nil {
@@ -552,7 +651,7 @@ func TestCheck(t *testing.T) {
 func serve(reqs ...*pb.UdfRequest) ([]*pb.UdfReply, error) {
 	var in, out bytes.Buffer
 	for _, r := range reqs {
-		if err := writeMessage(&in, r); err != nil {
+		if err := writeMessage(&in, r, maxRequest); err != nil {
 			return nil, err
 		}
 	}
@@ -560,7 +659,7 @@ func serve(reqs ...*pb.UdfRequest) ([]*pb.UdfReply, error) {
 	var got []*pb.UdfReply
 	for out.Len() > 0 {
 		r := &pb.UdfReply{}
-		if err := readMessage(&out, r); err != nil {
+		if err := readMessage(&out, r, maxRequest); err != nil {
 			return nil, err
 		}
 		got = append(got, r)
@@ -595,9 +694,9 @@ func TestServeRefusesWhatTheProtocolDoesNotAllow(t *testing.T) {
 		}
 	}
 	var in bytes.Buffer
-	_ = binary.Write(&in, binary.BigEndian, uint32(maxMessage+1))
-	if err := readMessage(&in, &pb.UdfReply{}); err == nil || !strings.Contains(err.Error(), "too big") {
-		t.Errorf("a message of %d bytes: %v", maxMessage+1, err)
+	_ = binary.Write(&in, binary.BigEndian, uint32(maxRequest+1))
+	if err := readMessage(&in, &pb.UdfRequest{}, maxRequest); !errors.Is(err, errTooLong) {
+		t.Errorf("a message of %d bytes: %v", maxRequest+1, err)
 	}
 }
 
