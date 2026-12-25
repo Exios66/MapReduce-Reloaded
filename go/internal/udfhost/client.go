@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	"github.com/exios66/mapreduce-reloaded/go/internal/extsort"
@@ -67,7 +68,7 @@ func Program(job *pb.JobSpec, cmd []string) api.Program {
 }
 
 func (c *code) err() error {
-	return fmt.Errorf("%s is a %s job file, and nothing here runs those", c.job.GetProgram(), c.job.GetProgramLanguage())
+	return fmt.Errorf("%s is a job file in another language, and nothing here runs those", c.job.GetProgram())
 }
 
 func (c *code) Map(api.Context, []byte, []byte, api.Emitter) error { return c.err() }
@@ -127,7 +128,7 @@ func Open(ctx context.Context, p api.Program, tc api.Context) (*Host, error) {
 	reply, err := h.exchange(&pb.UdfRequest{Request: &pb.UdfRequest_Start{Start: &pb.UdfStart{
 		Job:     c.job,
 		Attempt: &pb.TaskAttemptId{Task: &pb.TaskId{Kind: kind, Index: tc.Task().Index}, Attempt: tc.Task().Attempt},
-		Input:   strings.ToValidUTF8(tc.Input(), "\uFFFD"),
+		Input:   []byte(tc.Input()),
 	}}})
 	if err == nil && reply.GetReady() == nil {
 		err = errors.New("udfhost: the host did not say that it is ready")
@@ -172,9 +173,12 @@ func (h *Host) end() error {
 // failed is a *Failure.
 func (h *Host) exchange(req *pb.UdfRequest) (*pb.UdfReply, error) {
 	reply := &pb.UdfReply{}
-	err := writeMessage(h.in, req)
+	err := writeMessage(h.in, req, maxRequest)
 	if err == nil {
-		err = readMessage(h.out, reply)
+		err = readMessage(h.out, reply, maxPair+replyRoom)
+	}
+	if errors.Is(err, errTooLong) {
+		return nil, err // the host has not ended, and Close will kill it
 	}
 	if err != nil {
 		if h.ctx.Err() != nil {
@@ -319,20 +323,36 @@ func (l *lineLogger) Write(p []byte) (int, error) {
 	}
 	l.line = append(l.line, p...)
 	for {
-		i := bytes.IndexByte(l.line, '\n')
-		if i < 0 && len(l.line) < tailBytes {
-			return len(p), nil
+		if i := bytes.IndexByte(l.line, '\n'); i >= 0 {
+			l.emit(bytes.TrimRight(l.line[:i], "\r"))
+			l.line = l.line[i+1:]
+			continue
 		}
-		if i < 0 {
-			i = len(l.line) // too long to wait for its end
+		if len(l.line) >= tailBytes { // too long to wait for its end
+			n := whole(l.line)
+			l.emit(l.line[:n])
+			l.line = l.line[n:]
 		}
-		l.emit(l.line[:i])
-		l.line = l.line[min(i+1, len(l.line)):]
+		return len(p), nil
 	}
 }
 
+// whole returns how much of b there is without the start of a character that
+// it ends in, if it does.
+func whole(b []byte) int {
+	for i := len(b) - 1; i > len(b)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(b[i]) {
+			if !utf8.FullRune(b[i:]) {
+				return i
+			}
+			break
+		}
+	}
+	return len(b)
+}
+
 func (l *lineLogger) emit(line []byte) {
-	if line = bytes.TrimRight(line, "\r\n"); len(line) > 0 {
+	if len(line) > 0 {
 		l.log.Info(string(line), "stream", "stderr")
 	}
 }
@@ -340,7 +360,7 @@ func (l *lineLogger) emit(line []byte) {
 func (l *lineLogger) flush() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.emit(l.line)
+	l.emit(bytes.TrimRight(l.line, "\r"))
 	l.line = nil
 }
 

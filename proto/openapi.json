@@ -361,7 +361,7 @@
             "type": "string"
           },
           "program_source": {
-            "description": "Source of a job file, in program_language. When set, workers run it instead of looking up program, which then only names the job for display. At most 1 MiB.",
+            "description": "Source of a Go job file: a package job with Map and Reduce, and optionally Combine and Partition (ADR 0015). When set, workers run it instead of looking up program, which then only names the job for display. At most 1 MiB.",
             "type": "string"
           },
           "num_map_tasks": {
@@ -375,8 +375,8 @@
             "description": "Where map output waits for the reduce tasks (ADR 0026): \"worker\", on the disk of the worker that wrote it, as in the paper (§3.3), so a lost worker's completed map tasks run again; or \"storage\", under the job's output directory, where it survives the worker. Empty means \"worker\".",
             "type": "string"
           },
-          "program_language": {
-            "description": "The language of program_source: \"go\", a package job with Map and Reduce, and optionally Combine and Partition (ADR 0015); or \"python\", a module with a Program named program (ADR 0029). Empty means \"go\".",
+          "python_source": {
+            "description": "Source of a Python job file: a module with a Program named program (ADR 0029). It takes the place of program_source, and program must then end in \".py\". At most 1 MiB.",
             "type": "string"
           },
           "priority": {

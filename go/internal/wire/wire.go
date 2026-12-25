@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/url"
 	"path/filepath"
+	"strings"
 
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	"github.com/exios66/mapreduce-reloaded/go/internal/formats"
@@ -26,8 +27,8 @@ const (
 	ShuffleStorage = "storage"
 )
 
-// The languages of job files, JobSpec.program_language. Empty means
-// LanguageGo.
+// The languages of job files: JobSpec.program_source is in LanguageGo, and
+// python_source in LanguagePython.
 const (
 	LanguageGo     = "go"
 	LanguagePython = "python"
@@ -42,17 +43,17 @@ const (
 // partitioner or shuffle, URI conversion, and job validation errors.
 func JobSpec(m *pb.JobSpec, pythonHost []string) (api.JobSpec, error) {
 	var p api.Program
-	switch language := m.GetProgramLanguage(); language {
-	case "", LanguageGo, LanguagePython:
-	default:
-		return api.JobSpec{}, fmt.Errorf("wire: unknown job file language %q; it must be go or python", language)
-	}
-	if src := m.GetProgramSource(); src != "" && m.GetProgramLanguage() == LanguagePython {
-		if len(src) > jobfile.MaxSize {
+	if src := m.GetPythonSource(); src != "" {
+		switch {
+		case len(src) > jobfile.MaxSize:
 			return api.JobSpec{}, fmt.Errorf("wire: %s: job file is %d bytes; the limit is 1 MiB", m.GetProgram(), len(src))
+		case m.GetProgramSource() != "":
+			return api.JobSpec{}, fmt.Errorf("wire: %s: the job has both a Go and a Python job file", m.GetProgram())
+		case !strings.HasSuffix(m.GetProgram(), ".py"):
+			return api.JobSpec{}, fmt.Errorf("wire: %q: the name of a Python job file must end in .py", m.GetProgram())
 		}
 		p = udfhost.Program(m, pythonHost)
-	} else if src != "" {
+	} else if src := m.GetProgramSource(); src != "" {
 		var err error
 		if p, err = jobfile.Load(src); err != nil {
 			return api.JobSpec{}, fmt.Errorf("wire: %s: %w", m.GetProgram(), err)

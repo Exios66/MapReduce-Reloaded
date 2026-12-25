@@ -100,8 +100,9 @@ def run_map(
     dir: str,
     *,
     job: str | None = None,
-    skip: Iterable[int] = (),
+    skip: Sequence[int] = (),
     scope: Scope | None = None,
+    check: Callable[[dict[str, int]], None] = lambda counts: None,
     progress: Callable[[float], None] | None = None,
     logger: logging.Logger | logging.LoggerAdapter | None = None,
 ) -> tuple[list[int], dict[str, int]]:
@@ -111,7 +112,8 @@ def run_map(
     where they outlive this machine (ADR 0026); only the sort's spills then go
     to dir. It skips the split's records numbered in skip (§4.6), and calls
     progress after each record, or batch of them if a host maps them, with the
-    fraction of the split read, if the input format can tell. Returns the size
+    fraction of the split read, if the input format can tell. Before it commits
+    anything it passes its counters to check, which may raise. Returns the size
     of each file and the attempt's counters. Raises CrashError if user code
     raises on a record, and Cancelled once scope is cancelled."""
     scope = scope or Scope()
@@ -187,6 +189,7 @@ def run_map(
             a.ctx.count(MAP_OUTPUT_BYTES, sizes[-1])
         if host is not None:
             host.close()  # now, as the attempt may be cancelled while it exits
+        check(a.counts)
         scope.check()  # a cancel during the last write commits nothing
     return sizes, dict(a.counts)
 
@@ -196,14 +199,16 @@ def run_reduce(
     id: TaskID,
     sources: Sequence[Iterable[Pair]],
     *,
-    skip: Iterable[int] = (),
+    skip: Sequence[int] = (),
     scope: Scope | None = None,
+    check: Callable[[dict[str, int]], None] = lambda counts: None,
     logger: logging.Logger | logging.LoggerAdapter | None = None,
 ) -> dict[str, int]:
     """Runs a reduce task attempt over partition id.index of every map task's
     output, given in map task order, and writes <output>/part-r-<id.index>
     through a file in TEMP_DIR. It skips the key groups numbered in skip
-    (§4.6). Returns the attempt's counters. Raises CrashError if user code
+    (§4.6). Before it commits anything it passes its counters to check, which
+    may raise. Returns the attempt's counters. Raises CrashError if user code
     raises on a group, an error from the sources as it is, and Cancelled once
     scope is cancelled."""
     scope = scope or Scope()
@@ -239,6 +244,7 @@ def run_reduce(
                 finally:
                     source.check()
         source.check()
+        check(a.counts)
         scope.check()  # a cancel during the last group commits nothing
     return dict(a.counts)
 
@@ -289,7 +295,7 @@ class _Source:
 class _Attempt:
     """An attempt's context, counters and skip list."""
 
-    def __init__(self, skip: Iterable[int]):
+    def __init__(self, skip: Sequence[int]):
         self.ctx: Context
         self.counts: Counter[str] = Counter()
         self._skip = frozenset(skip)
@@ -320,7 +326,7 @@ class _Attempt:
 
 @contextmanager
 def _attempt(
-    spec: JobSpec, id: TaskID, skip: Iterable[int], logger, input: str = ""
+    spec: JobSpec, id: TaskID, skip: Sequence[int], logger, input: str = ""
 ) -> Iterator[_Attempt]:
     """Yields an attempt at id, whose side files are committed if the block
     succeeds."""

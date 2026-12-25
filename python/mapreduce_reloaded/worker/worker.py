@@ -19,7 +19,7 @@ from typing import BinaryIO
 
 import grpc
 
-from mapreduce_reloaded import examples, task, udfhost, wire
+from mapreduce_reloaded import examples, task, udf, udfhost, wire
 from mapreduce_reloaded.api import Pair, Program
 from mapreduce_reloaded.formats import kv
 from mapreduce_reloaded.gen.mapreduce.v1 import (
@@ -40,13 +40,15 @@ _log = logging.getLogger("mapreduce_reloaded.worker")
 # understands, and before registering again, in seconds.
 DEFAULT_WAIT = 1.0
 
-# The most characters of an error that a report carries: user code may raise
-# one that quotes a whole record.
-MAX_MESSAGE = 10_000
-
 # How much of what an attempt's user code logs, in bytes, its report carries
 # to the coordinator: the end of it, for mr logs.
 MAX_LOG = 4 << 10
+
+# gRPC refuses a report over 4 MiB, and user code may put its data in one: the
+# most bytes of a report, before its log and that field's header, and
+# characters of an error in it.
+MAX_REPORT = (4 << 20) - MAX_LOG - 8
+MAX_MESSAGE = 10_000
 
 # What a fetch that fails for good says of the worker that holds the output:
 # it is gone, or no longer has it (§3.3).
@@ -230,10 +232,17 @@ class Worker:
         threading.Thread(target=run, daemon=True).start()
 
     def run_map(
-        self, m: coordinator_pb2.MapTask, scope: Scope, log, progress: Callable[[float], None]
+        self,
+        m: coordinator_pb2.MapTask,
+        scope: Scope,
+        log,
+        progress: Callable[[float], None],
+        check: Callable[[coordinator_pb2.TaskSuccess], None],
     ) -> coordinator_pb2.TaskSuccess:
         """Runs a map task, and returns where its output partitions are. Calls
-        progress with the fraction of the split read."""
+        progress with the fraction of the split read. Before it commits its
+        output it passes check what it will return, but for the partitions'
+        sizes, which are then the largest there can be."""
         spec, id = self._job_spec(m.job), wire.task_id(m.attempt)
         job = m.attempt.task.job_id
         dir = os.path.join(self._work_dir, job)
@@ -242,6 +251,20 @@ class Worker:
         stored = m.job.shuffle == wire.SHUFFLE_STORAGE
         if stored:
             address, name = "", partial(task.stored_map_output, spec.output, job, id)
+        outputs = [
+            types_pb2.PartitionLocation(
+                map_index=id.index,
+                partition=r,
+                size_bytes=2**64 - 1,  # until it is known
+                worker_address=address,
+                uri="" if address else wire.uri(name(r)),
+            )
+            for r in range(spec.r)
+        ]
+
+        def success(counts: dict[str, int]) -> coordinator_pb2.TaskSuccess:
+            return coordinator_pb2.TaskSuccess(outputs=outputs, counters=_counters(counts))
+
         sizes, counts = task.run_map(
             spec,
             id,
@@ -250,31 +273,29 @@ class Worker:
             job=job if stored else None,
             skip=m.skip_records,
             scope=scope,
+            check=lambda counts: check(success(counts)),
             progress=progress,
             logger=log,
         )
-        outputs = [
-            types_pb2.PartitionLocation(
-                map_index=id.index,
-                partition=r,
-                size_bytes=size,
-                worker_address=address,
-                uri="" if address else wire.uri(name(r)),
-            )
-            for r, size in enumerate(sizes)
-        ]
-        success = coordinator_pb2.TaskSuccess(outputs=outputs, counters={"values": counts})
+        for output, size in zip(outputs, sizes, strict=True):
+            output.size_bytes = size
         self.stats.add("map_output_bytes", sum(sizes))
         # Not below 0: a user program may count on a framework name too.
         self.stats.add("map_input_bytes", max(0, counts[task.MAP_INPUT_BYTES]))
-        return success
+        return success(counts)
 
     def run_reduce(
-        self, m: coordinator_pb2.ReduceTask, scope: Scope, log, progress: Callable[[float], None]
+        self,
+        m: coordinator_pb2.ReduceTask,
+        scope: Scope,
+        log,
+        progress: Callable[[float], None],
+        check: Callable[[coordinator_pb2.TaskSuccess], None],
     ) -> coordinator_pb2.TaskSuccess:
         """Runs a reduce task over the map outputs it lists. Calls progress
         with the fraction of their bytes read. The merge fetches and reduces in
-        one pass, so the bytes read measure the whole task."""
+        one pass, so the bytes read measure the whole task. Before it commits
+        its output it passes check what it will return."""
         spec, id = self._job_spec(m.job), wire.task_id(m.attempt)
         total, read = sum(src.size_bytes for src in m.sources), 0
 
@@ -284,6 +305,9 @@ class Worker:
             if total:
                 progress(read / total)
 
+        def success(counts: dict[str, int]) -> coordinator_pb2.TaskSuccess:
+            return coordinator_pb2.TaskSuccess(counters=_counters(counts))
+
         with ExitStack() as stack:
             job = m.attempt.task.job_id
             sources = [
@@ -291,11 +315,16 @@ class Worker:
                 for src in m.sources
             ]
             counts = task.run_reduce(
-                spec, id, sources, skip=m.skip_records, scope=scope, logger=log
+                spec,
+                id,
+                sources,
+                skip=m.skip_records,
+                scope=scope,
+                check=lambda counts: check(success(counts)),
+                logger=log,
             )
-        success = coordinator_pb2.TaskSuccess(counters={"values": counts})
         self.stats.add("reduce_output_bytes", max(0, counts.get(task.REDUCE_OUTPUT_BYTES, 0)))
-        return success
+        return success(counts)
 
     def _job_spec(self, m: types_pb2.JobSpec):
         try:
@@ -445,12 +474,25 @@ class _Session:
         tail = Tail(MAX_LOG)
         user = logging.LoggerAdapter(tail.logger(_log), log.extra)
         report = coordinator_pb2.ReportTaskRequest(worker_id=self._id, attempt=m.attempt)
+
+        def check(success: coordinator_pb2.TaskSuccess) -> None:
+            """Raises ValueError if the report would be too big. The attempt
+            checks that before it commits its output: afterwards there is no
+            taking it back, and it would keep the job from running again."""
+            whole = coordinator_pb2.ReportTaskRequest(
+                worker_id=self._id, attempt=m.attempt, success=success
+            )
+            if (n := whole.ByteSize()) > MAX_REPORT:
+                why = f"over {MAX_REPORT}: it has {len(success.counters.values)} counters"
+                raise ValueError(f"the task's report is {n} bytes, {why}")
+
         began, scope = time.monotonic(), Scope(self._scope)
         self._current.start(m.attempt, scope)
         err: BaseException | None = None
         try:
             with self._worker.stats.running(kind):
-                report.success.CopyFrom(run(m, scope, user, self._current.advance))
+                done = run(m, scope, user, self._current.advance, check)
+                report.success.CopyFrom(done)
         except BaseException as e:  # user code may raise anything, even SystemExit
             err = e
         stopped = self._current.end()
@@ -493,6 +535,11 @@ class _Session:
                 self._worker.prune(list(resp.active_jobs.job_ids), sent)
 
 
+def _counters(counts: dict[str, int]) -> types_pb2.Counters:
+    # A user's name for one may hold what UTF-8 cannot.
+    return types_pb2.Counters(values={udf.text(name): n for name, n in counts.items()})
+
+
 def failure(e: BaseException) -> coordinator_pb2.TaskFailure:
     """Returns the report of an attempt that failed with e: which record
     crashed the user's code, which map output was lost, or that no attempt of
@@ -500,7 +547,7 @@ def failure(e: BaseException) -> coordinator_pb2.TaskFailure:
     message = _describe(e) if not isinstance(e, (task.CrashError, LostOutput, Fatal)) else str(e)
     # A path or a user's message may hold what UTF-8 cannot.
     f = coordinator_pb2.TaskFailure(
-        message=message[:MAX_MESSAGE].encode(errors="backslashreplace").decode(),
+        message=udf.text(message[:MAX_MESSAGE]),
         fatal=isinstance(e, Fatal) or isinstance(e, udfhost.UserError) and e.fatal,
     )
     if isinstance(e, task.CrashError):

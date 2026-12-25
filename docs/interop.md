@@ -12,7 +12,8 @@ that, and CI's `go` job runs it.
 ## What is checked
 
 `python/tests/test_interop_e2e.py` starts real processes on localhost and
-compares each job's part files with those `mr run -local` writes.
+compares each job's part files with the expected ones in `testdata/`, which the
+tests of both local modes compare their output with too.
 
 | Dimension | Values |
 | --- | --- |
@@ -67,12 +68,15 @@ one only tasks it can run ([ADR 0027](design/0027-python-worker.md)). If no
 registered worker can run a job, the job waits, and the coordinator logs what
 is missing.
 
-Update the coordinator before you submit Python job files, and let them finish
-before you go back to an older one: a coordinator from before
-[ADR 0029](design/0029-job-files-in-both-languages.md) takes them for Go.
+Update the coordinator before you submit Python job files: one from before
+[ADR 0029](design/0029-job-files-in-both-languages.md) refuses them as an
+unknown program. If you go back to such a coordinator while a Python job runs,
+the job waits. Cancel it there, or let it finish under a newer one.
 
 A worker runs the other language's job files in a process beside it, one for
-each task attempt, and exchanges batches of records with it.
+each task attempt, and exchanges batches of records with it. Give `-python` and
+`-mr` the program itself, or a script that ends in `exec` of it, so that
+stopping the process stops the program.
 
 The Python coordinator refuses `s3://` jobs when they are submitted.
 

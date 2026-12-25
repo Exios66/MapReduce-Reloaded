@@ -552,9 +552,12 @@ cut a release.
   lower limit could refuse to start on its own log (#380).
 - Coordinator: while it asks a slow S3 store whether a new job's output is free,
   it goes on answering workers and other clients (#380).
-- Workers: a task whose error message or counter name is not valid UTF-8, or
-  whose message is over 4 MiB, now fails like any other. Before, a Go worker
-  registered again for ever, or exited, and the job never ended (#381).
+- Python worker: a counter whose name is not valid Unicode no longer fails the
+  task. The name is reported with the bad characters escaped (#381).
+- Workers: a task whose error message or counter name is not valid UTF-8 is
+  reported like any other, and one whose error or counters are over gRPC's 4 MiB
+  fails before it writes any output. Before, the worker could register again for
+  ever, or exit, and the job never ended (#381).
 - Python local mode and worker: a partitioner that returns a number out of range
   fails the record, as in Go. Before, -1 meant the last partition (#381).
 - Client: `mr submit -wait` goes on waiting while the coordinator restarts,

@@ -299,7 +299,7 @@ def test_client(serve, tmp_path):
     one, two = (s._jobs[j].spec for j in (first, second))
     assert (one.program, dict(one.params), one.use_combiner) == ("wordcount", {"a": "b"}, True)
     assert list(one.inputs) == [f"file://{tmp_path}/in.txt"]
-    assert (two.program, two.program_source, two.program_language) == ("count.py", source, "python")
+    assert (two.program, two.python_source, two.program_source) == ("count.py", source, "")
     assert two.output == f"file://{tmp_path}/out%202"
     assert [(j.status.job_id, j.priority) for j in c.jobs()] == [(first, 2), (second, 0)]
     assert c.status(second).state == coordinator_pb2.JOB_STATE_PENDING
@@ -337,7 +337,7 @@ def test_client_submits_go_job_files(serve, tmp_path, monkeypatch):
     c = Client(serve().url)
     c.submit(str(tmp_path / "a.go"), ["s3://in/*"], "s3://out/x", max_skipped_records=0)
     (job,) = sent
-    assert (job.program, job.program_language) == ("a.go", "go")
+    assert (job.program, job.program_source, job.python_source) == ("a.go", "package job\n", "")
     assert (list(job.inputs), job.output) == (["s3://in/*"], "s3://out/x")
     assert job.HasField("max_skipped_records")
 

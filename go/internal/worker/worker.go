@@ -26,7 +26,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -411,14 +410,10 @@ func (w *Worker) runMap(ctx context.Context, m *pb.MapTask, log *slog.Logger, pr
 			return task.MapToStorage(ctx, spec, job, id, split, dir, m.GetSkipRecords(), log)
 		}
 	}
-	sizes, counts, err := run()
-	if err != nil {
-		return nil, nil, err
-	}
-	locations := make([]*pb.PartitionLocation, len(sizes))
-	for r, size := range sizes {
+	locations := make([]*pb.PartitionLocation, spec.R)
+	for r := range locations {
 		loc := &pb.PartitionLocation{
-			MapIndex: id.Index, Partition: uint32(r), SizeBytes: uint64(size),
+			MapIndex: id.Index, Partition: uint32(r), SizeBytes: math.MaxUint64, // until it is known
 			WorkerAddress: addr,
 		}
 		if addr == "" {
@@ -427,6 +422,14 @@ func (w *Worker) runMap(ctx context.Context, m *pb.MapTask, log *slog.Logger, pr
 			}
 		}
 		locations[r] = loc
+	}
+	ctx = w.withReportCheck(ctx, m.GetAttempt(), locations)
+	sizes, counts, err := run()
+	if err != nil {
+		return nil, nil, err
+	}
+	for r, size := range sizes {
+		locations[r].SizeBytes = uint64(size)
 		w.stats.mapOutputBytes.Add(uint64(size))
 	}
 	// Clamped: a user program may count on a framework name too.
@@ -457,7 +460,7 @@ func (w *Worker) runReduce(ctx context.Context, m *pb.ReduceTask, log *slog.Logg
 		defer func() { err = errors.Join(err, r.Close()) }()
 		sources[i] = checked(kv.NewReader(read.wrap(r)), src)
 	}
-	if counts, err = task.Reduce(ctx, spec, id, sources, m.GetSkipRecords(), log); err == nil {
+	if counts, err = task.Reduce(w.withReportCheck(ctx, m.GetAttempt(), nil), spec, id, sources, m.GetSkipRecords(), log); err == nil {
 		w.stats.outputBytes.Add(uint64(max(0, counts[task.ReduceOutputBytes])))
 	}
 	return counts, err
@@ -546,22 +549,48 @@ func (w *Worker) report(id *pb.TaskAttemptId, log *slog.Logger, outputs []*pb.Pa
 		}
 		req.Outcome = &pb.ReportTaskRequest_Failure{Failure: failure}
 	} else {
-		for name, n := range counts {
-			if !utf8.ValidString(name) {
-				delete(counts, name)
-				counts[sendable(name)] += n
-			}
+		req = w.success(id, outputs, counts)
+		if err := checkReport(req); err != nil {
+			return w.report(id, log, nil, nil, err)
 		}
-		req.Outcome = &pb.ReportTaskRequest_Success{Success: &pb.TaskSuccess{
-			Outputs: outputs, Counters: &pb.Counters{Values: counts},
-		}}
 	}
 	return req
 }
 
-// maxMessage bounds a failure's message, in bytes: user code may put its data
-// in one, and gRPC refuses a report over 4 MiB.
-const maxMessage = 10_000
+// gRPC refuses a report over 4 MiB, and user code may put its data in one.
+const (
+	maxReport  = 4<<20 - maxLog - 8 // bytes of a report, before its log and that field's header
+	maxMessage = 10_000             // bytes of a failure's message
+)
+
+// success builds the report of an attempt that returned outputs and counts.
+func (w *Worker) success(id *pb.TaskAttemptId, outputs []*pb.PartitionLocation, counts map[string]int64) *pb.ReportTaskRequest {
+	values := make(map[string]int64, len(counts))
+	for name, n := range counts {
+		values[strings.ToValidUTF8(name, "\uFFFD")] += n
+	}
+	return &pb.ReportTaskRequest{WorkerId: w.id, Attempt: id, Outcome: &pb.ReportTaskRequest_Success{
+		Success: &pb.TaskSuccess{Outputs: outputs, Counters: &pb.Counters{Values: values}},
+	}}
+}
+
+// checkReport returns an error if a report of success is too big to send.
+func checkReport(req *pb.ReportTaskRequest) error {
+	if n := proto.Size(req); n > maxReport {
+		return fmt.Errorf("the task's report is %d bytes, over %d: it has %d counters", n, maxReport, len(req.GetSuccess().GetCounters().GetValues()))
+	}
+	return nil
+}
+
+// withReportCheck makes attempt id fail before it commits its output if its
+// report would be too big: afterwards there is no taking the output back, and
+// it would keep the job from running again. outputs are as they will be, but
+// for their sizes, which must not be too small.
+func (w *Worker) withReportCheck(ctx context.Context, id *pb.TaskAttemptId, outputs []*pb.PartitionLocation) context.Context {
+	return task.WithCheck(ctx, func(counts map[string]int64) error {
+		return checkReport(w.success(id, outputs, counts))
+	})
+}
 
 // sendable returns s as gRPC takes it: at most maxMessage bytes, and UTF-8.
 func sendable(s string) string {

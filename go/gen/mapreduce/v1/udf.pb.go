@@ -7,6 +7,10 @@
 // gets one reply. So neither writes while the other does, which rules out
 // deadlock, and a slow side holds the other back.
 //
+// Whatever user code does, a reply is at most 96 MiB: the worker takes no
+// longer one, as it would have to make room for it. A key and its value may
+// have 64 MiB together, and a longer write to a side file goes in pieces.
+//
 // A call may start inside another: when map output fills a sort buffer, the
 // worker answers a reply of the map call with a combine call, runs it to its
 // end, and only then answers the map call.
@@ -210,8 +214,9 @@ type UdfStart struct {
 	// The job: its job file, parameters, and whether to use its combiner.
 	Job     *JobSpec       `protobuf:"bytes,1,opt,name=job,proto3" json:"job,omitempty"`
 	Attempt *TaskAttemptId `protobuf:"bytes,2,opt,name=attempt,proto3" json:"attempt,omitempty"`
-	// The split's file, as user code sees it. Empty for a reduce task.
-	Input         string `protobuf:"bytes,3,opt,name=input,proto3" json:"input,omitempty"`
+	// The split's file, as user code sees it. Empty for a reduce task. A path
+	// need not be UTF-8.
+	Input         []byte `protobuf:"bytes,3,opt,name=input,proto3" json:"input,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -260,11 +265,11 @@ func (x *UdfStart) GetAttempt() *TaskAttemptId {
 	return nil
 }
 
-func (x *UdfStart) GetInput() string {
+func (x *UdfStart) GetInput() []byte {
 	if x != nil {
 		return x.Input
 	}
-	return ""
+	return nil
 }
 
 type UdfCall struct {
@@ -893,7 +898,7 @@ const file_mapreduce_v1_udf_proto_rawDesc = "" +
 	"\bUdfStart\x12'\n" +
 	"\x03job\x18\x01 \x01(\v2\x15.mapreduce.v1.JobSpecR\x03job\x125\n" +
 	"\aattempt\x18\x02 \x01(\v2\x1b.mapreduce.v1.TaskAttemptIdR\aattempt\x12\x14\n" +
-	"\x05input\x18\x03 \x01(\tR\x05input\"T\n" +
+	"\x05input\x18\x03 \x01(\fR\x05input\"T\n" +
 	"\aUdfCall\x125\n" +
 	"\bfunction\x18\x01 \x01(\x0e2\x19.mapreduce.v1.UdfFunctionR\bfunction\x12\x12\n" +
 	"\x04skip\x18\x02 \x03(\x04R\x04skip\"\r\n" +

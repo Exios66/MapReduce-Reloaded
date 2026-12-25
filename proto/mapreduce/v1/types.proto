@@ -142,7 +142,8 @@ message JobSpec {
   // Compression for output files, with the same names. Only the "kv" output
   // format has blocks to compress.
   string output_codec = 13;
-  // Source of a job file, in program_language. When set, workers run it
+  // Source of a Go job file: a package job with Map and Reduce, and
+  // optionally Combine and Partition (ADR 0015). When set, workers run it
   // instead of looking up program, which then only names the job for
   // display. At most 1 MiB.
   string program_source = 14;
@@ -157,10 +158,11 @@ message JobSpec {
   // worker's completed map tasks run again; or "storage", under the job's
   // output directory, where it survives the worker. Empty means "worker".
   string shuffle = 16;
-  // The language of program_source: "go", a package job with Map and Reduce,
-  // and optionally Combine and Partition (ADR 0015); or "python", a module
-  // with a Program named program (ADR 0029). Empty means "go".
-  string program_language = 17;
+  // Source of a Python job file: a module with a Program named program (ADR
+  // 0029). It takes the place of program_source, and program must then end in
+  // ".py". So a coordinator or worker from before this field sees a program
+  // that it does not know, and never takes the file for Go.
+  string python_source = 17;
   // Jobs with a higher priority get workers first. Those with the same one
   // share them equally (ADR 0030).
   int32 priority = 18;
@@ -186,8 +188,8 @@ message WorkerInfo {
 message WorkerCapabilities {
   // Names of the built-in programs it has, e.g. "wordcount".
   repeated string programs = 1;
-  // Languages of the job files it can load (JobSpec.program_source): "go",
-  // "python".
+  // Languages of the job files it can load: "go" (JobSpec.program_source),
+  // "python" (python_source).
   repeated string job_file_languages = 2;
   // Compression codecs it can read and write, e.g. "zstd". "none" is
   // implied.

@@ -20,6 +20,7 @@ import struct
 import sys
 import threading
 from collections.abc import Callable, Iterator, Set
+from operator import index
 from typing import BinaryIO, NoReturn
 
 from mapreduce_reloaded import jobfile
@@ -32,6 +33,14 @@ from mapreduce_reloaded.partition import partition
 FLUSH_BYTES = 256 << 10
 # What a pair counts for besides its bytes: small ones cost this much to hold.
 PAIR_BYTES = 16
+# The most bytes a key and its value may have together, as an MRKV file.
+MAX_PAIR = 64 << 20
+# The most bytes of a reply, which also carries what user code counted and
+# logged since the last one: the worker, which must make room for a whole
+# reply, takes no longer one.
+MAX_REPLY = MAX_PAIR + (32 << 20)
+# The most characters of an error's message that are sent.
+MAX_FAILURE = 64 << 10
 
 _KINDS = {types_pb2.TASK_KIND_MAP: "map", types_pb2.TASK_KIND_REDUCE: "reduce"}
 
@@ -81,6 +90,9 @@ class _Host:
 
     def _send(self, reply: udf_pb2.UdfReply) -> None:
         data = reply.SerializeToString()
+        if len(data) > MAX_REPLY:
+            why = f"the job's functions sent too much at once: a message of {len(data)} bytes"
+            raise _Failed(udf_pb2.UdfFailure(message=f"{why}; the most is {MAX_REPLY}"))
         try:
             self._replies.write(struct.pack(">I", len(data)) + data)
             self._replies.flush()
@@ -93,7 +105,7 @@ class _Host:
         self._side_bytes = 0
         with self._mu:
             for name, n in self._counts.items():
-                reply.counters[name] = (n + 2**63) % 2**64 - 2**63  # wraps, as Go's do
+                reply.counters[text(name)] = (n + 2**63) % 2**64 - 2**63  # wraps, as Go's do
             self._counts.clear()
         reply.MergeFrom(udf_pb2.UdfReply(**fields))
         return reply
@@ -143,15 +155,19 @@ class _Host:
                 reply = self._run(req.call)
         except _Failed as e:
             # Its output is no use now, but its log says how it came to fail.
-            self._send(udf_pb2.UdfReply(failure=e.failure, logs=self._pending.logs))
+            e.failure.message = e.failure.message[:MAX_FAILURE]
+            try:
+                self._send(udf_pb2.UdfReply(failure=e.failure, logs=self._pending.logs))
+            except _Failed:  # the log is too much
+                self._send(udf_pb2.UdfReply(failure=e.failure))
             return 1
 
     def _start(self, start: udf_pb2.UdfStart) -> udf_pb2.UdfReply:
         job, id = start.job, start.attempt
         try:
-            self._program = jobfile.load(job.program_source)
+            self._program = jobfile.load(job.python_source)
         except ValueError as e:
-            message = _text(f"{job.program}: {e}")
+            message = text(f"{job.program}: {e}")
             raise _Failed(udf_pb2.UdfFailure(message=message, fatal=True)) from e
         except (OSError, MemoryError) as e:
             _fail(e)
@@ -163,7 +179,7 @@ class _Host:
         self._ctx = Context(
             TaskID(_KINDS.get(id.task.kind, ""), id.task.index, id.attempt),
             params=job.params,
-            input=start.input,
+            input=start.input.decode(errors="surrogateescape"),
             logger=logger,
             on_count=self._count,
             on_side_output=self._side_output,
@@ -200,7 +216,7 @@ class _Host:
                         if not 0 <= p < r:
                             why = f"the partitioner returned {p}; there are {r} partitions"
                             raise ValueError(why)
-                        out.partitions.append(int(p))  # it may be a bool
+                        out.partitions.append(index(p))  # it may be a bool, but not a fraction
                     out.add(k, v)
         except BaseException as e:
             _fail(e, n)
@@ -259,10 +275,10 @@ def _fail(e: BaseException, record: int | None = None) -> NoReturn:
     if isinstance(e, (OSError, MemoryError, KeyboardInterrupt)):
         record = None
     message = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
-    raise _Failed(udf_pb2.UdfFailure(message=_text(message), record=record)) from e
+    raise _Failed(udf_pb2.UdfFailure(message=text(message), record=record)) from e
 
 
-def _text(s: str) -> str:
+def text(s: str) -> str:
     """Returns s without what a protobuf string cannot hold."""
     return s.encode(errors="backslashreplace").decode()
 
@@ -278,6 +294,11 @@ class _Output:
         self._size = 0
 
     def add(self, key: bytes, value: bytes) -> None:
+        if (n := len(key) + len(value)) > MAX_PAIR:
+            # Not an error of this record, which would then be skipped, and
+            # leave the output without it.
+            why = f"a key and its value have {n} bytes; the most is {MAX_PAIR}"
+            raise _Failed(udf_pb2.UdfFailure(message=why))
         self._keys.append(key)
         self._values.append(value)
         self._size += len(key) + len(value) + PAIR_BYTES
@@ -299,7 +320,9 @@ class _SideOutput(io.RawIOBase):
         return True
 
     def write(self, data) -> int:
-        data = bytes(data)
+        # Much data goes in pieces, as a reply has a limit: the buffer over
+        # this file writes the rest next.
+        data = bytes(data[:FLUSH_BYTES])
         self._write(data)
         return len(data)
 
@@ -321,7 +344,7 @@ class _Logs(logging.Handler):
         except Exception:  # a bad logging call: user code must not see it
             self.handleError(record)
             return
-        self._add(udf_pb2.UdfLog(level=level, message=_text(message)))
+        self._add(udf_pb2.UdfLog(level=level, message=text(message)))
 
 
 def main() -> int:

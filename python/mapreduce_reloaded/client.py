@@ -26,13 +26,13 @@ from google.protobuf import json_format
 from google.protobuf.message import Message
 
 from mapreduce_reloaded.gen.mapreduce.v1 import coordinator_pb2, types_pb2
-from mapreduce_reloaded.wire import GO, PYTHON, uri
+from mapreduce_reloaded.wire import uri
 
 _M = TypeVar("_M", bound=Message)
 _StrPath = str | os.PathLike[str]
 
-# How a job file's language follows from its name.
-_LANGUAGES = {".go": GO, ".py": PYTHON}
+# The field of JobSpec that takes a job file, by the end of its name.
+_SOURCES = {".go": "program_source", ".py": "python_source"}
 
 _NOT_THE_API = "{}: is this a coordinator's API?"
 
@@ -90,9 +90,9 @@ class Client:
             use_combiner=use_combiner,
             **options,
         )
-        if language := _LANGUAGES.get(os.path.splitext(name)[1]):
-            spec.program, spec.program_language = os.path.basename(name), language
-            spec.program_source = Path(name).read_text(encoding="utf-8")
+        if source := _SOURCES.get(os.path.splitext(name)[1]):
+            spec.program = os.path.basename(name)
+            setattr(spec, source, Path(name).read_text(encoding="utf-8"))
         body = json_format.MessageToJson(spec, preserving_proto_field_name=True).encode()
         return self._call("", coordinator_pb2.SubmitJobResponse(), body).job_id
 

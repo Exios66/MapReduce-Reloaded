@@ -225,6 +225,9 @@ func (f jobFlags) job(fs *flag.FlagSet) (job, error) {
 			return job{}, err
 		}
 		j.program, j.source = filepath.Base(j.program), string(src)
+		if j.language == wire.LanguagePython && !strings.HasSuffix(j.program, ".py") {
+			j.program += ".py" // as its name must end (wire.JobSpec)
+		}
 	}
 	j.m = int(*f.m)
 	return j, nil
@@ -254,7 +257,7 @@ func readJobFile(path string) ([]byte, error) {
 func (j job) load(python string) (api.Program, error) {
 	if j.language == wire.LanguagePython {
 		return udfhost.Program(&pb.JobSpec{
-			Program: j.program, ProgramSource: j.source, ProgramLanguage: j.language,
+			Program: j.program, PythonSource: j.source,
 			Params: j.params, NumReduceTasks: j.r, UseCombiner: j.combiner,
 		}, udfhost.PythonCommand(python)), nil
 	}
@@ -352,9 +355,14 @@ func submit(args []string, stdout, stderr io.Writer) error {
 	// same way whatever their working directory.
 	spec := &pb.JobSpec{
 		Program: j.program, NumMapTasks: uint32(j.m), NumReduceTasks: j.r, UseCombiner: j.combiner, Params: j.params,
-		ProgramSource: j.source, ProgramLanguage: j.language, Priority: int32(*priority),
+		Priority:    int32(*priority),
 		InputFormat: j.inputFormat, OutputFormat: j.outputFormat,
 		IntermediateCodec: j.intermediateCodec, OutputCodec: j.outputCodec, Shuffle: *shuffle,
+	}
+	if j.language == wire.LanguagePython {
+		spec.PythonSource = j.source
+	} else {
+		spec.ProgramSource = j.source
 	}
 	if *maxSkipped >= 0 {
 		spec.MaxSkippedRecords = proto.Uint64(uint64(*maxSkipped))

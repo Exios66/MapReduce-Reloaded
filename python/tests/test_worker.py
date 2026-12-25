@@ -7,6 +7,7 @@ import dataclasses
 import errno
 import glob
 import os
+import re
 import threading
 import time
 from concurrent import futures
@@ -614,6 +615,109 @@ def test_other_errors_end_the_worker(scripted):
         scripted(Scripted(map_task(), reports=[grpc.StatusCode.PERMISSION_DENIED]))
     with pytest.raises(grpc.RpcError):
         scripted(Scripted(register=[grpc.StatusCode.PERMISSION_DENIED]))
+
+
+def test_too_many_counters_fail_the_task(scripted, tmp_path, monkeypatch):
+    """User code may count each word it sees, and gRPC refuses a report over
+    4 MiB: the job must fail with the reason, and not run for ever."""
+
+    @mapper
+    def counts(ctx, key, value):
+        for i in range(400_000):
+            ctx.count(f"word-{i}")
+        yield value, b""
+
+    monkeypatch.setattr(examples, "programs", lambda: {"counts": Program(counts, wc_sum)})
+    path = tmp_path / "in"
+    path.write_text("a")
+    m = map_task(program="counts")
+    m.map_task.split.uri = f"file://{path}"
+    got = scripted(Scripted(m))
+    assert got.registered == 1
+    assert "counters" in got.reported[0].failure.message
+
+
+@pytest.mark.parametrize("kind", ["map", "reduce"])
+@pytest.mark.parametrize(
+    "names",
+    # Far too many; and so few too many that only the whole report is too big.
+    [[f"{i}-word" for i in range(400_000)], ["x" * (worker_module.MAX_REPORT - 40)]],
+    ids=["many", "just too many"],
+)
+def test_too_many_counters_commit_nothing(scripted, monkeypatch, tmp_path, kind, names):
+    """What a failed attempt left would keep the job from running again."""
+
+    @mapper
+    def counts(ctx, key, value):
+        ctx.side_output("side").write(key)
+        for name in names:
+            ctx.count(name)
+        yield value, b""
+
+    @reducer
+    def r(ctx, key, values):
+        return counts(ctx, key, b"")
+
+    monkeypatch.setattr(examples, "programs", lambda: {"counts": Program(counts, r)})
+    path, out = tmp_path / "in", tmp_path / "out"
+    path.write_text("a")
+    task.setup(str(out))
+    # Where each partition is, is part of a map task's report.
+    m = map_task(program="counts", output=f"file://{out}", num_reduce_tasks=50)
+    if kind == "map":
+        m.map_task.split.uri = f"file://{path}"
+    else:
+        with open(path, "wb") as f, kv.Writer(f) as w:
+            w.write(b"a", b"")
+        id = {"task": {"job_id": "job-1", "index": 0, "kind": "TASK_KIND_REDUCE"}}
+        src = {"uri": f"file://{path}", "size_bytes": path.stat().st_size}
+        reduce_task = {"attempt": id, "job": m.map_task.job, "sources": [src]}
+        m = coordinator_pb2.RequestTaskResponse(reduce_task=reduce_task)
+    (report,) = scripted(Scripted(m)).reported
+    assert "counters" in report.failure.message
+    assert os.listdir(out) == [task.TEMP_DIR]
+    # Neither where a map task's output goes nor where a stored one would.
+    assert not [f for d in (tmp_path / "work", out) for f in d.rglob("*") if f.is_file()]
+
+
+def test_a_report_has_room_for_the_log(scripted, monkeypatch, tmp_path):
+    """The log joins the report after the check of its size."""
+    length = [worker_module.MAX_REPORT]
+
+    @mapper
+    def counts(ctx, key, value):
+        ctx.logger.warning("y" * 2 * worker_module.MAX_LOG)
+        ctx.count("x" * length[0])
+        yield value, b""
+
+    monkeypatch.setattr(examples, "programs", lambda: {"counts": Program(counts, wc_sum)})
+    path = tmp_path / "in"
+    path.write_text("a")
+    m = map_task(program="counts")
+    m.map_task.split.uri = f"file://{path}"
+    (report,) = scripted(Scripted(m)).reported
+    over = int(re.search(r"is (\d+) bytes, over (\d+)", report.failure.message)[1])
+    length[0] -= over - worker_module.MAX_REPORT  # the longest that passes
+    (report,) = scripted(Scripted(m)).reported
+    assert report.HasField("success") and len(report.log) == worker_module.MAX_LOG
+    assert report.ByteSize() <= 4 << 20
+
+
+def test_counter_names_that_are_not_text(scripted, monkeypatch, tmp_path):
+    """They do not fail the task."""
+
+    @mapper
+    def counts(ctx, key, value):
+        ctx.count("caf\udce9", 2)
+        yield value, b""
+
+    monkeypatch.setattr(examples, "programs", lambda: {"counts": Program(counts, wc_sum)})
+    path = tmp_path / "in"
+    path.write_text("a")
+    m = map_task(program="counts")
+    m.map_task.split.uri = f"file://{path}"
+    (report,) = scripted(Scripted(m)).reported
+    assert report.success.counters.values["caf\\udce9"] == 2
 
 
 def test_report_for_an_unknown_job_is_dropped(scripted):

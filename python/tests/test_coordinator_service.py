@@ -241,8 +241,8 @@ WORDCOUNT = types_pb2.WorkerCapabilities(programs=["wordcount"])
     "caps, job, want",
     [
         (None, {"program": "grep", "intermediate_codec": "zstd", "output": "s3://b/o"}, ""),
-        (None, {"program_source": "package job", "program_language": "go"}, ""),
-        (None, {"program_source": "x", "program_language": "python"}, "python job files"),
+        (None, {"program_source": "package job"}, ""),
+        (None, {"program": "x.py", "python_source": "x"}, "python job files"),
         (
             CAPS,
             {
@@ -257,9 +257,9 @@ WORDCOUNT = types_pb2.WorkerCapabilities(programs=["wordcount"])
         (CAPS, {"program": "grep"}, 'program "grep"'),
         (CAPS, {"program": "x.go", "program_source": "package job"}, ""),
         (WORDCOUNT, {"program": "x.go", "program_source": "package job"}, "go job files"),
-        (CAPS, {"program_source": "package job", "program_language": "go"}, ""),
-        (CAPS, {"program_source": "x", "program_language": "python"}, "python job files"),
-        (PYTHON, {"program_source": "x", "program_language": "python"}, ""),
+        (CAPS, {"program_source": "package job"}, ""),
+        (CAPS, {"program": "x.py", "python_source": "x"}, "python job files"),
+        (PYTHON, {"program": "x.py", "python_source": "x"}, ""),
         (PYTHON, {"program_source": "package job"}, "go job files"),
         (CAPS, {"program": "wordcount", "intermediate_codec": "snappy"}, 'codec "snappy"'),
         (CAPS, {"program": "wordcount", "output_codec": "snappy"}, 'codec "snappy"'),

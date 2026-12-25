@@ -563,7 +563,8 @@ type JobSpec struct {
 	// Compression for output files, with the same names. Only the "kv" output
 	// format has blocks to compress.
 	OutputCodec string `protobuf:"bytes,13,opt,name=output_codec,json=outputCodec,proto3" json:"output_codec,omitempty"`
-	// Source of a job file, in program_language. When set, workers run it
+	// Source of a Go job file: a package job with Map and Reduce, and
+	// optionally Combine and Partition (ADR 0015). When set, workers run it
 	// instead of looking up program, which then only names the job for
 	// display. At most 1 MiB.
 	ProgramSource string `protobuf:"bytes,14,opt,name=program_source,json=programSource,proto3" json:"program_source,omitempty"`
@@ -578,10 +579,11 @@ type JobSpec struct {
 	// worker's completed map tasks run again; or "storage", under the job's
 	// output directory, where it survives the worker. Empty means "worker".
 	Shuffle string `protobuf:"bytes,16,opt,name=shuffle,proto3" json:"shuffle,omitempty"`
-	// The language of program_source: "go", a package job with Map and Reduce,
-	// and optionally Combine and Partition (ADR 0015); or "python", a module
-	// with a Program named program (ADR 0029). Empty means "go".
-	ProgramLanguage string `protobuf:"bytes,17,opt,name=program_language,json=programLanguage,proto3" json:"program_language,omitempty"`
+	// Source of a Python job file: a module with a Program named program (ADR
+	// 0029). It takes the place of program_source, and program must then end in
+	// ".py". So a coordinator or worker from before this field sees a program
+	// that it does not know, and never takes the file for Go.
+	PythonSource string `protobuf:"bytes,17,opt,name=python_source,json=pythonSource,proto3" json:"python_source,omitempty"`
 	// Jobs with a higher priority get workers first. Those with the same one
 	// share them equally (ADR 0030).
 	Priority      int32 `protobuf:"varint,18,opt,name=priority,proto3" json:"priority,omitempty"`
@@ -731,9 +733,9 @@ func (x *JobSpec) GetShuffle() string {
 	return ""
 }
 
-func (x *JobSpec) GetProgramLanguage() string {
+func (x *JobSpec) GetPythonSource() string {
 	if x != nil {
-		return x.ProgramLanguage
+		return x.PythonSource
 	}
 	return ""
 }
@@ -834,8 +836,8 @@ type WorkerCapabilities struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Names of the built-in programs it has, e.g. "wordcount".
 	Programs []string `protobuf:"bytes,1,rep,name=programs,proto3" json:"programs,omitempty"`
-	// Languages of the job files it can load (JobSpec.program_source): "go",
-	// "python".
+	// Languages of the job files it can load: "go" (JobSpec.program_source),
+	// "python" (python_source).
 	JobFileLanguages []string `protobuf:"bytes,2,rep,name=job_file_languages,json=jobFileLanguages,proto3" json:"job_file_languages,omitempty"`
 	// Compression codecs it can read and write, e.g. "zstd". "none" is
 	// implied.
@@ -933,7 +935,7 @@ const file_mapreduce_v1_types_proto_rawDesc = "" +
 	"\x06values\x18\x01 \x03(\v2\".mapreduce.v1.Counters.ValuesEntryR\x06values\x1a9\n" +
 	"\vValuesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\xf5\x05\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\xef\x05\n" +
 	"\aJobSpec\x12\x18\n" +
 	"\aprogram\x18\x01 \x01(\tR\aprogram\x12\x16\n" +
 	"\x06inputs\x18\x02 \x03(\tR\x06inputs\x12\x16\n" +
@@ -951,8 +953,8 @@ const file_mapreduce_v1_types_proto_rawDesc = "" +
 	"\foutput_codec\x18\r \x01(\tR\voutputCodec\x12%\n" +
 	"\x0eprogram_source\x18\x0e \x01(\tR\rprogramSource\x12\"\n" +
 	"\rnum_map_tasks\x18\x0f \x01(\rR\vnumMapTasks\x12\x18\n" +
-	"\ashuffle\x18\x10 \x01(\tR\ashuffle\x12)\n" +
-	"\x10program_language\x18\x11 \x01(\tR\x0fprogramLanguage\x12\x1a\n" +
+	"\ashuffle\x18\x10 \x01(\tR\ashuffle\x12#\n" +
+	"\rpython_source\x18\x11 \x01(\tR\fpythonSource\x12\x1a\n" +
 	"\bpriority\x18\x12 \x01(\x05R\bpriority\x1a9\n" +
 	"\vParamsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
