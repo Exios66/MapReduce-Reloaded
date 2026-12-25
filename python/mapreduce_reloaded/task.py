@@ -145,7 +145,11 @@ def run_map(
 
         def mapped(key: bytes, value: bytes) -> Iterator[tuple[int, Pair]]:
             for pair in p.mapper(a.ctx, key, value):
-                yield p.partitioner(pair[0], spec.r), pair
+                part = p.partitioner(pair[0], spec.r)
+                if not 0 <= part < spec.r:
+                    why = f"the partitioner returned {part}; there are {spec.r} partitions"
+                    raise ValueError(why)
+                yield part, pair
 
         def records() -> Iterator[Pair]:
             """Yields the split's records."""
@@ -163,7 +167,7 @@ def run_map(
 
         if host is not None:
             with _hosted_crash():
-                for part, k, v in host.call(udfhost.MAP, records(), a.skipped, processed):
+                for part, k, v in host.call(udfhost.MAP, records(), skip, processed):
                     a.ctx.count(MAP_OUTPUT_RECORDS)
                     sorters[part].add(k, v)
         else:
@@ -223,7 +227,7 @@ def run_reduce(
         source = _Source(merge(*sources), a.ctx)
         if host is not None:
             with _hosted_crash():
-                for _, k, v in host.call(udfhost.REDUCE, iter(source), a.skipped):
+                for _, k, v in host.call(udfhost.REDUCE, source, skip):
                     write(k, v)
             host.close()  # now, as the attempt may be cancelled while it exits
         else:

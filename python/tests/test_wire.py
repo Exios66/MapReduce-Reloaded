@@ -61,7 +61,7 @@ def test_job_spec_of_a_go_job_file():
         m = job(program="x.go", program_source="package main", program_language=language)
         with pytest.raises(wire.CannotRun, match="x.go is a Go job file"):
             wire.job_spec(m, {})
-        spec = wire.job_spec(m, {}, {"go": ["mr", "udf-host"]})
+        spec = wire.job_spec(m, {}, ["mr", "udf-host"])
         assert spec.program.mapper.command == ["mr", "udf-host"]
         assert spec.program.mapper.job == m
 

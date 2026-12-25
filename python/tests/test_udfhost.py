@@ -106,8 +106,8 @@ def test_hosted_attempts_match(tmp_path, monkeypatch):
 
 
 def test_an_error_that_names_no_record_blames_none(tmp_path):
-    bad = JOB.replace("len(k) % r", "9")
-    with pytest.raises(udfhost.UserError, match="the partitioner returned 9"):
+    bad = JOB.replace("len(k) % r", "open('/no/such/file')")
+    with pytest.raises(udfhost.UserError, match="FileNotFoundError"):
         run_map(udfhost.program(job(bad), HOST), tmp_path)
 
 
@@ -141,10 +141,10 @@ program = Program(m, r)
     pairs = [(b"%d" % (i // 7), b"%d" % i) for i in range(40)]
     with opened(source) as host:
         skip = {0, 5, 6, 39}
-        got = [(k, v) for _, k, v in host.call(udfhost.MAP, pairs, skip.__contains__)]
+        got = [(k, v) for _, k, v in host.call(udfhost.MAP, pairs, skip)]
         assert got == [p for i, p in enumerate(pairs) if i not in skip]
         for skip in ({}, {0}, {1, 2}, {5}, set(range(6))):
-            got = [(k, v) for _, k, v in host.call(udfhost.REDUCE, pairs, skip.__contains__)]
+            got = [(k, v) for _, k, v in host.call(udfhost.REDUCE, pairs, skip)]
             want = [
                 (b"%d" % g, b"+".join(v for k, v in pairs if k == b"%d" % g))
                 for g in range(6)
@@ -158,7 +158,7 @@ program = Program(m, r)
     "old, new, message, record",
     [
         ('"lines"', '"lines" + 1', "TypeError", 0),
-        ("len(k) % r", "9", "the partitioner returned 9; there are 1 partitions", None),
+        ("len(k) % r", "9", "the partitioner returned 9; there are 1 partitions", 0),
         ("import logging", "import nothing_like_it", "job.py: job file: ModuleNotFound", None),
     ],
 )
@@ -329,7 +329,7 @@ def test_check():
 
 
 def test_command():
-    assert udfhost.command("go", "bin/mr") == ["bin/mr", "udf-host"]
+    assert udfhost.command("bin/mr") == ["bin/mr", "udf-host"]
 
 
 def test_side_files_of_a_failed_attempt_are_removed(tmp_path):

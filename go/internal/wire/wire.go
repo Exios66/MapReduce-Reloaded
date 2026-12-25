@@ -36,11 +36,11 @@ const (
 // JobSpec returns the job m describes, with its program loaded from its job
 // file (ADR 0015) or, without one, looked up in the registry by name. It
 // validates the result. A nonempty source takes precedence over the name
-// and may run package initializers. A job file in a language that hosts
-// names runs there; one in Python with no host is accepted, but only a
-// worker with one can run it (ADR 0029). It returns load, unknown program or
+// and may run package initializers. A Python job file runs in the
+// host that the command pythonHost starts; without one it is accepted, but
+// only a worker with one can run it (ADR 0029). It returns load, unknown program or
 // partitioner or shuffle, URI conversion, and job validation errors.
-func JobSpec(m *pb.JobSpec, hosts udfhost.Hosts) (api.JobSpec, error) {
+func JobSpec(m *pb.JobSpec, pythonHost []string) (api.JobSpec, error) {
 	var p api.Program
 	switch language := m.GetProgramLanguage(); language {
 	case "", LanguageGo, LanguagePython:
@@ -51,7 +51,7 @@ func JobSpec(m *pb.JobSpec, hosts udfhost.Hosts) (api.JobSpec, error) {
 		if len(src) > jobfile.MaxSize {
 			return api.JobSpec{}, fmt.Errorf("wire: %s: job file is %d bytes; the limit is 1 MiB", m.GetProgram(), len(src))
 		}
-		p = udfhost.Program(m, hosts[LanguagePython])
+		p = udfhost.Program(m, pythonHost)
 	} else if src != "" {
 		var err error
 		if p, err = jobfile.Load(src); err != nil {

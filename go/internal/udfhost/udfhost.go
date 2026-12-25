@@ -25,6 +25,9 @@ const (
 	Reduce  = pb.UdfFunction_UDF_FUNCTION_REDUCE
 )
 
+// SkippedRecords counts the bad records and groups left out (§4.6).
+const SkippedRecords = "skipped.records"
+
 // flushBytes is how many bytes of records, or of a side file, either side
 // gathers before it sends them. A variable for the tests.
 var flushBytes = 256 << 10

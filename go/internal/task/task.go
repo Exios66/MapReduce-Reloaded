@@ -159,7 +159,7 @@ func mapSplit(ctx context.Context, spec api.JobSpec, id api.TaskID, split format
 		return sorters[partition].Add(key, value)
 	}
 	if host != nil {
-		if err := host.Call(udfhost.Map, input, tc.skipped, add); err != nil {
+		if err := host.Call(udfhost.Map, input, skip, add); err != nil {
 			return nil, nil, crashed(err)
 		}
 	} else {
@@ -229,8 +229,7 @@ func (m *mapInput) Err() error { return errors.Join(m.tc.ctx.Err(), m.RecordRead
 // hostedCombine runs the combiner of a job file in another language.
 func hostedCombine(tc *taskContext, host *udfhost.Host) extsort.CombineFunc {
 	return combine.Counted(tc, func(in extsort.Records, emit func(key, value []byte) error) error {
-		all := func(uint64) bool { return false }
-		return host.Call(udfhost.Combine, in, all, func(_ uint32, key, value []byte) error { return emit(key, value) })
+		return host.Call(udfhost.Combine, in, nil, func(_ uint32, key, value []byte) error { return emit(key, value) })
 	})
 }
 
@@ -290,7 +289,7 @@ func Reduce(ctx context.Context, spec api.JobSpec, id api.TaskID, sources []exts
 	}
 	if host != nil {
 		defer host.Close()
-		err := host.Call(udfhost.Reduce, counted{merged, tc}, tc.skipped, func(_ uint32, key, value []byte) error { return emit(key, value) })
+		err := host.Call(udfhost.Reduce, counted{merged, tc}, skip, func(_ uint32, key, value []byte) error { return emit(key, value) })
 		if err != nil {
 			return nil, crashed(err)
 		}

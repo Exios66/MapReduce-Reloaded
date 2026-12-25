@@ -84,7 +84,7 @@ func (c *hostContext) SideOutput(string) (io.Writer, error) { return &c.side, ni
 func TestPythonHost(t *testing.T) {
 	py := python(t)
 	t.Setenv("PYTHONPATH", repo+"/python")
-	cmd := udfhost.Command("python", py)
+	cmd := udfhost.PythonCommand(py)
 	if err := udfhost.Check(cmd); err != nil {
 		t.Fatal(err)
 	}
@@ -114,14 +114,13 @@ program = Program(m, r, combiner=r)
 	for i := range 20000 {
 		in.all = append(in.all, fmt.Sprintf("%d=a b", i))
 	}
-	all := func(uint64) bool { return false }
 	n, combined := 0, ""
-	err = h.Call(udfhost.Map, in, all, func(_ uint32, k, _ []byte) error {
+	err = h.Call(udfhost.Map, in, nil, func(_ uint32, k, _ []byte) error {
 		if n++; n%10000 != 0 {
 			return nil
 		}
 		key := string(k)
-		return h.Call(udfhost.Combine, &pairs{all: []string{key + "=1", key + "=2"}}, all, func(_ uint32, k, v []byte) error {
+		return h.Call(udfhost.Combine, &pairs{all: []string{key + "=1", key + "=2"}}, nil, func(_ uint32, k, v []byte) error {
 			combined += string(k) + string(v) + " "
 			return nil
 		})
@@ -130,7 +129,7 @@ program = Program(m, r, combiner=r)
 		t.Errorf("%v: %d pairs, combined %q, counted %d, %d bytes", err, n, combined, tc.seen, tc.side.Len())
 	}
 	var f *udfhost.Failure
-	err = h.Call(udfhost.Map, &pairs{all: []string{"0=a", "1=a", "2=bad"}}, all, func(uint32, []byte, []byte) error { return nil })
+	err = h.Call(udfhost.Map, &pairs{all: []string{"0=a", "1=a", "2=bad"}}, nil, func(uint32, []byte, []byte) error { return nil })
 	if !errors.As(err, &f) || f.Record == nil || *f.Record != 2 || !strings.Contains(err.Error(), "ZeroDivisionError") {
 		t.Errorf("got %v", err)
 	}

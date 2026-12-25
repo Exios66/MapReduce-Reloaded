@@ -7,14 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"iter"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
+	"github.com/exios66/mapreduce-reloaded/go/internal/extsort"
 	"github.com/exios66/mapreduce-reloaded/go/internal/jobfile"
 	"github.com/exios66/mapreduce-reloaded/go/pkg/api"
 )
@@ -106,7 +107,7 @@ func (s *server) serve() error {
 		if req.GetCall() == nil {
 			return errors.New("got something else; want a call")
 		}
-		reply, err = s.run(req.GetCall().GetFunction())
+		reply, err = s.run(req.GetCall())
 	}
 }
 
@@ -154,7 +155,7 @@ func (s *server) exchange(r *pb.UdfReply) (*pb.UdfRequest, error) {
 		if req.GetCall() == nil {
 			return req, nil
 		}
-		r, s.broken = s.run(req.GetCall().GetFunction())
+		r, s.broken = s.run(req.GetCall())
 	}
 	return nil, s.broken
 }
@@ -170,17 +171,17 @@ func (s *server) more() (*pb.UdfRecords, error) {
 }
 
 // run runs a call to its end and returns its last reply.
-func (s *server) run(fn pb.UdfFunction) (*pb.UdfReply, error) {
-	out := &output{s: s}
+func (s *server) run(call *pb.UdfCall) (*pb.UdfReply, error) {
+	fn, out := call.GetFunction(), &output{s: s}
 	var err error
 	switch {
 	case fn == Map:
 		out.partitioner = s.partitioner
-		err = s.runMap(out)
+		err = s.runMap(out, call.GetSkip())
 	case fn == Combine && s.program.Combiner != nil:
-		err = s.runGroups(s.program.Combiner, out, true)
+		err = s.runGroups(s.program.Combiner, out, nil, true)
 	case fn == Reduce:
-		err = s.runGroups(s.program.Reducer, out, false)
+		err = s.runGroups(s.program.Reducer, out, call.GetSkip(), false)
 	default:
 		return nil, fmt.Errorf("unknown function %v", fn)
 	}
@@ -211,89 +212,73 @@ func (s *server) user(n uint64, known bool, f func() error) (err error) {
 	return f()
 }
 
-func (s *server) runMap(out *output) error {
-	for {
-		m, err := s.more()
-		if err != nil {
+func (s *server) runMap(out *output, skip []uint64) error {
+	in := input{s: s, m: &pb.UdfRecords{}}
+	for n := uint64(0); in.Next(); n++ {
+		if s.skipped(n, skip) {
+			continue
+		}
+		if err := s.user(n, true, func() error { return s.program.Mapper.Map(s, in.Key(), in.Value(), out) }); err != nil {
 			return err
 		}
-		for i, key := range m.GetKeys() {
-			err := s.user(m.GetFirst()+uint64(i), true, func() error {
-				return s.program.Mapper.Map(s, key, m.GetValues()[i], out)
-			})
-			if err != nil {
-				return err
-			}
-		}
-		if m.GetLast() {
-			return nil
-		}
 	}
+	return in.err
 }
 
-// runGroups runs f, a reducer or a combiner, on each key group. A group may
-// span any number of messages, which are read as its values are used.
-func (s *server) runGroups(f api.Reducer, out *output, combine bool) error {
-	m, err := s.more()
-	if err != nil {
-		return err
-	}
-	i, at := 0, 0 // the current group, and its first value, in m
-	for {
-		for i == len(m.GetKeys()) {
-			if m.GetLast() {
-				return nil
-			}
-			if m, err = s.more(); err != nil {
+// runGroups runs f, a reducer or a combiner, on each key group.
+func (s *server) runGroups(f api.Reducer, out *output, skip []uint64, combine bool) error {
+	in, n := input{s: s, m: &pb.UdfRecords{}}, uint64(0)
+	for key, values := range extsort.Groups(&in) {
+		out.only, out.key = combine, key
+		if !s.skipped(n, skip) {
+			if err := s.user(n, !combine, func() error { return f.Reduce(s, key, values, out) }); err != nil {
 				return err
 			}
-			i, at = 0, 0
 		}
-		key, n, ended := m.GetKeys()[i], m.GetFirst()+uint64(i), false
-		left := int(m.GetCounts()[i])
-		values := func(yield func([]byte) bool) {
-			for !ended {
-				for left > 0 {
-					v := m.GetValues()[at]
-					at, left = at+1, left-1
-					if !yield(v) {
-						return
-					}
-				}
-				i++
-				if i < len(m.GetKeys()) || m.GetLast() {
-					ended = true
-					return
-				}
-				next, err := s.more()
-				if err != nil {
-					ended = true // s.broken says why
-					return
-				}
-				m, i, at = next, 0, 0
-				if ended = !m.GetContinues(); !ended {
-					left = int(m.GetCounts()[0])
-				}
-			}
-		}
-		if out.key = nil; combine {
-			out.key = key
-		}
-		if err := s.user(n, !combine, func() error { return f.Reduce(s, key, iter.Seq[[]byte](values), out) }); err != nil {
-			return err
-		}
-		values(func([]byte) bool { return true }) // what the function left
-		if s.broken != nil {
-			return s.broken
-		}
+		n++
 	}
+	return in.err
 }
+
+// skipped reports whether to skip record or group n, and if so counts it.
+func (s *server) skipped(n uint64, skip []uint64) bool {
+	if !slices.Contains(skip, n) {
+		return false
+	}
+	s.Count(SkippedRecords, 1)
+	return true
+}
+
+// input is a call's records, which it reads as they are used.
+type input struct {
+	s   *server
+	m   *pb.UdfRecords
+	i   int // the record after the current one, in m
+	err error
+}
+
+func (in *input) Next() bool {
+	for in.i == len(in.m.GetKeys()) {
+		if in.err != nil || in.m.GetLast() {
+			return false
+		}
+		in.m, in.err = in.s.more()
+		in.i = 0
+	}
+	in.i++
+	return true
+}
+
+func (in *input) Key() []byte   { return in.m.GetKeys()[in.i-1] }
+func (in *input) Value() []byte { return in.m.GetValues()[in.i-1] }
+func (in *input) Err() error    { return in.err }
 
 // output gathers what a call emits, and sends it on as it grows.
 type output struct {
 	s           *server
 	partitioner api.Partitioner
-	key         []byte // the only key a combiner may emit, if set
+	only        bool // the call may emit only key: it is a combiner's
+	key         []byte
 	r           pb.UdfReply
 	size        int
 }
@@ -302,11 +287,15 @@ func (o *output) Emit(key, value []byte) error {
 	if o.s.broken != nil {
 		return o.s.broken
 	}
-	if o.key != nil && !bytes.Equal(o.key, key) {
+	if o.only && !bytes.Equal(o.key, key) {
 		return fmt.Errorf("combiner emitted key %q while combining %q", key, o.key)
 	}
 	if o.partitioner != nil {
-		o.r.Partitions = append(o.r.Partitions, o.partitioner.Partition(key, o.s.r))
+		p := o.partitioner.Partition(key, o.s.r)
+		if p >= o.s.r { // a panic, as the mapper may ignore an error
+			panic(fmt.Sprintf("the partitioner returned %d; there are %d partitions", p, o.s.r))
+		}
+		o.r.Partitions = append(o.r.Partitions, p)
 	}
 	// The caller may use its slices again.
 	both := append(append(make([]byte, 0, len(key)+len(value)), key...), value...)

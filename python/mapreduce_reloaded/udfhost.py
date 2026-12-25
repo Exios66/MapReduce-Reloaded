@@ -59,11 +59,10 @@ class UserError(Exception):
         self.fatal = failure.fatal
 
 
-def command(language: str, path: str) -> list[str]:
-    """Returns the command that starts the host for job files in language,
-    which path runs: the mr command, for "go"."""
-    assert language == "go", language
-    return [path, "udf-host"]
+def command(mr: str) -> list[str]:
+    """Returns the command that starts the host for Go job files, given the
+    path of the mr command."""
+    return [mr, "udf-host"]
 
 
 def check(command: Sequence[str]) -> None:
@@ -225,22 +224,21 @@ class Host:
         self,
         function: int,
         records: Iterable[Pair],
-        skip: Callable[[int], bool] = lambda n: False,
+        skip: Iterable[int] = (),
         processed: Callable[[], object] = lambda: None,
     ) -> Iterator[tuple[int, bytes, bytes]]:
         """Runs one of the job's functions over records: the map function on
         each, or the combiner or the reduce function on each group with the
         same key, which must be together. Records or groups are numbered from
-        0, and skip says which to leave out; it is asked once about each, in
-        order. Yields the partition of map output (0 for the others), the key
-        and the value of each pair the functions emit. Another call may be
-        made between two of them, and then runs inside this one. Records are
-        read many at a time, and processed is called whenever the function has
-        gone through all those read so far. After an error the host is of no
-        more use."""
+        0, and those in skip are left out. Yields the partition of map output
+        (0 for the others), the key and the value of each pair the functions
+        emit. Another call may be made between two of them, and then runs
+        inside this one. Records are read many at a time, and processed is
+        called whenever the function has gone through all those read so far.
+        After an error the host is of no more use."""
         self._unfinished += 1
-        batches = _batches(iter(records), skip, grouped=function != MAP)
-        req = udf_pb2.UdfRequest(call=udf_pb2.UdfCall(function=function))
+        batches = _batches(records)
+        req = udf_pb2.UdfRequest(call=udf_pb2.UdfCall(function=function, skip=skip))
         proceed = udf_pb2.UdfRequest(proceed=udf_pb2.UdfContinue())
         while True:
             reply = self._exchange(req)
@@ -265,48 +263,16 @@ class Host:
                 req = proceed
 
 
-def _batches(
-    records: Iterator[Pair], skip: Callable[[int], bool], grouped: bool
-) -> Iterator[udf_pb2.UdfRecords]:
+def _batches(records: Iterable[Pair]) -> Iterator[udf_pb2.UdfRecords]:
     """Cuts a call's input into messages, the last of which says so."""
-    number = -1  # of the current record or group
-    current: bytes | None = None  # the current group's key
-    skipping = False
     keys: list[bytes] = []
     values: list[bytes] = []
-    counts: list[int] = []
-    first, continues, size = 0, False, 0
-
-    def message(last: bool) -> udf_pb2.UdfRecords:
-        nonlocal keys, values, counts, size
-        m = udf_pb2.UdfRecords(
-            keys=keys, values=values, counts=counts, first=first, continues=continues, last=last
-        )
-        keys, values, counts, size = [], [], [], 0
-        return m
-
+    size = 0
     for key, value in records:
-        same = grouped and key == current
-        if not same:
-            number += 1
-            current, skipping = key, skip(number)
-        if skipping:
-            if not same and keys:
-                yield message(False)  # the numbers in a message have no gaps
-            continue
-        if not keys:
-            first, continues = number, same
-        if not same or not keys:
-            keys.append(key)
-            size += len(key)
-            if grouped:
-                counts.append(0)
-        if grouped:
-            counts[-1] += 1
+        keys.append(key)
         values.append(value)
-        size += len(value) + PAIR_BYTES
+        size += len(key) + len(value) + PAIR_BYTES
         if size >= FLUSH_BYTES:
-            yield message(False)
-    if not keys:
-        first, continues = 0, False
-    yield message(True)
+            yield udf_pb2.UdfRecords(keys=keys, values=values)
+            keys, values, size = [], [], 0
+    yield udf_pb2.UdfRecords(keys=keys, values=values, last=True)

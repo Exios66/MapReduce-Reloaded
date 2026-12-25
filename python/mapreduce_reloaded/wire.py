@@ -12,7 +12,6 @@ import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from types import MappingProxyType
 from urllib.parse import quote, unquote, urlsplit
 
 from mapreduce_reloaded import api, jobfile, udfhost
@@ -137,21 +136,21 @@ class CannotRun(Exception):
 def job_spec(
     m: types_pb2.JobSpec,
     programs: Mapping[str, api.Program],
-    hosts: Mapping[str, Sequence[str]] = MappingProxyType({}),
+    go_host: Sequence[str] = (),
 ) -> api.JobSpec:
     """Returns the job m describes. Its program is one of programs, or a
     Python job file, which it loads, or a Go one, which runs in the host that
-    hosts' command for GO starts (ADR 0029). Raises CannotRun for a Go job
+    the command go_host starts (ADR 0029). Raises CannotRun for a Go job
     file without that, and ValueError if the job is not valid."""
     go = bool(m.program_source) and m.program_language in ("", GO)
-    if go and GO not in hosts:
+    if go and not go_host:
         raise CannotRun(f"{m.program} is a Go job file, and this worker has no -mr to run it with")
     if errs := validate(m, programs):
         raise ValueError("; ".join(errs))
     if not m.program_source:
         p = programs[m.program]
     elif go:
-        p = udfhost.program(m, hosts[GO])
+        p = udfhost.program(m, go_host)
     else:
         try:
             p = jobfile.load(m.program_source)
