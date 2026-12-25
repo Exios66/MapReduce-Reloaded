@@ -125,7 +125,7 @@ func chaosPrograms(t *testing.T, seed uint64, shuffle string) {
 
 	ref := proto.Clone(spec).(*pb.JobSpec)
 	ref.Program, ref.Output = program, filepath.Join(t.TempDir(), "out")
-	api, err := wire.JobSpec(ref)
+	api, err := wire.JobSpec(ref, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

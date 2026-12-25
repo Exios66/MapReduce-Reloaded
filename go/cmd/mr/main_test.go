@@ -414,14 +414,30 @@ func TestSubmitJobFile(t *testing.T) {
 	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(gs.Stop)
 
-	args := []string{"submit", "-coordinator", lis.Addr().String(), exampleJob, filepath.Join(t.TempDir(), "out"), raven}
-	if err := run(args, new(strings.Builder), new(strings.Builder)); err != nil {
-		t.Fatal(err)
-	}
 	src, _ := os.ReadFile(exampleJob)
-	spec := <-c.specs
-	if spec.GetProgram() != "wordcount.go" || spec.GetProgramSource() != string(src) {
-		t.Fatalf("sent program %q with %d bytes of source", spec.GetProgram(), len(spec.GetProgramSource()))
+	py, _ := os.ReadFile("../../../examples/wordcount.py")
+	for _, tc := range []struct {
+		args                      []string
+		program, source, language string
+	}{
+		{[]string{exampleJob}, "wordcount.go", string(src), "go"},
+		{[]string{"../../../examples/wordcount.py"}, "wordcount.py", string(py), "python"},
+		{[]string{"-udf", "python", "../../../examples/wordcount.py"}, "wordcount.py", string(py), "python"},
+		{[]string{"-udf", "go", "../../../examples/wordcount.py"}, "wordcount.py", string(py), "go"}, // for the coordinator to refuse
+	} {
+		args := append([]string{"submit", "-coordinator", lis.Addr().String()}, tc.args...)
+		args = append(args, filepath.Join(t.TempDir(), "out"), raven)
+		if err := run(args, new(strings.Builder), new(strings.Builder)); err != nil {
+			t.Fatal(err)
+		}
+		spec := <-c.specs
+		if spec.GetProgram() != tc.program || spec.GetProgramSource() != tc.source || spec.GetProgramLanguage() != tc.language {
+			t.Errorf("%v: sent program %q in %q with %d bytes of source", tc.args, spec.GetProgram(), spec.GetProgramLanguage(), len(spec.GetProgramSource()))
+		}
+	}
+	err = run([]string{"submit", "-udf", "ruby", "x.rb", "out", raven}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "-udf ruby: it must be go or python") {
+		t.Errorf("got %v", err)
 	}
 }
 
@@ -477,7 +493,7 @@ func TestJobFlagsCaptureSource(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	p, err := j.load()
+	p, err := j.load("")
 	if err != nil || p.Mapper == nil || p.Reducer == nil || p.Combiner == nil {
 		t.Fatalf("load captured source: %+v, %v", p, err)
 	}

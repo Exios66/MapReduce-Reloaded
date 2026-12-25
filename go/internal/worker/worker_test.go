@@ -18,6 +18,7 @@ import (
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	"github.com/exios66/mapreduce-reloaded/go/internal/formats/kv"
 	"github.com/exios66/mapreduce-reloaded/go/internal/task"
+	"github.com/exios66/mapreduce-reloaded/go/internal/udfhost"
 )
 
 // A failure report says which record crashed the user's code, which map
@@ -31,6 +32,8 @@ func TestReportFailure(t *testing.T) {
 		want *pb.TaskFailure
 	}{
 		{errors.New("boom"), &pb.TaskFailure{}},
+		{fmt.Errorf("map: %w", &udfhost.Failure{Fatal: true}), &pb.TaskFailure{Fatal: true}},
+		{fmt.Errorf("map: %w", &udfhost.Failure{}), &pb.TaskFailure{}},
 		{fmt.Errorf("map: %w", &task.CrashError{Record: 7}), &pb.TaskFailure{FailedRecord: proto.Uint64(7)}},
 		{fmt.Errorf("reduce: %w", &lostOutput{src, errors.New("gone")}), &pb.TaskFailure{LostOutput: src}},
 		{fmt.Errorf("map: %w", &fatalError{errors.New("bad job")}), &pb.TaskFailure{Fatal: true}},

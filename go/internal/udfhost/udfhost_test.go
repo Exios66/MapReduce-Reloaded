@@ -1,0 +1,506 @@
+package udfhost
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
+	"github.com/exios66/mapreduce-reloaded/go/internal/extsort"
+	"github.com/exios66/mapreduce-reloaded/go/pkg/api"
+)
+
+// TestMain lets the test binary act as a host, so that the tests run the
+// worker's side against a real process.
+func TestMain(m *testing.M) {
+	if os.Getenv("UDFHOST_TEST_HOST") != "" {
+		if os.Getenv("UDFHOST_TEST_FLUSH") != "" {
+			flushBytes = 1
+		}
+		os.Exit(Main(os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+const words = `package job
+
+import (
+	"strconv"
+
+	"mapreduce/api"
+)
+
+func Map(ctx api.Context, key, value []byte, out api.Emitter) error {
+	for _, w := range api.Words(value) {
+		if err := out.Emit(w, []byte("1")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func Reduce(ctx api.Context, key []byte, values func(yield func([]byte) bool), out api.Emitter) error {
+	n := 0
+	values(func(v []byte) bool {
+		x, _ := strconv.Atoi(string(v))
+		n += x
+		return true
+	})
+	return out.Emit(key, []byte(strconv.Itoa(n)))
+}
+
+var Combine = Reduce
+`
+
+// testContext is the api.Context of the worker's side of an attempt.
+type testContext struct {
+	counts map[string]int64
+	side   map[string]*bytes.Buffer
+	log    *slog.Logger
+	logged *bytes.Buffer
+	params map[string]string
+}
+
+func newTestContext() *testContext {
+	c := &testContext{counts: map[string]int64{}, side: map[string]*bytes.Buffer{}, logged: &bytes.Buffer{}}
+	c.log = slog.New(slog.NewTextHandler(c.logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	return c
+}
+
+func (c *testContext) Task() api.TaskID         { return api.TaskID{Kind: api.MapTask, Index: 3, Attempt: 1} }
+func (c *testContext) Param(name string) string { return c.params[name] }
+func (c *testContext) Input() string            { return "/in/a.txt" }
+func (c *testContext) Count(n string, d int64)  { c.counts[n] += d }
+func (c *testContext) Logger() *slog.Logger     { return c.log }
+func (c *testContext) SideOutput(name string) (io.Writer, error) {
+	if name == "full" {
+		return nil, errors.New("disk full")
+	}
+	if c.side[name] == nil {
+		c.side[name] = &bytes.Buffer{}
+	}
+	return c.side[name], nil
+}
+
+// open starts a host for job in a process of its own.
+func open(t *testing.T, ctx context.Context, tc api.Context, job *pb.JobSpec) (*Host, error) {
+	t.Helper()
+	t.Setenv("UDFHOST_TEST_HOST", "1")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.Program == "" {
+		job.Program = "job.go"
+	}
+	job.NumReduceTasks = max(1, job.NumReduceTasks)
+	h, err := Open(ctx, Program(job, []string{exe}), tc)
+	if h != nil {
+		t.Cleanup(h.Close)
+	}
+	return h, err
+}
+
+func mustOpen(t *testing.T, tc api.Context, job *pb.JobSpec) *Host {
+	t.Helper()
+	h, err := open(t, context.Background(), tc, job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// records are pairs written "key=value", in order.
+type records struct {
+	pairs []string
+	i     int
+	err   error
+}
+
+func (r *records) Next() bool    { r.i++; return r.i <= len(r.pairs) }
+func (r *records) Key() []byte   { k, _, _ := strings.Cut(r.pairs[r.i-1], "="); return []byte(k) }
+func (r *records) Value() []byte { _, v, _ := strings.Cut(r.pairs[r.i-1], "="); return []byte(v) }
+func (r *records) Err() error    { return r.err }
+
+func recs(pairs ...string) *records { return &records{pairs: pairs} }
+
+// collect returns an emit function and the pairs it was given.
+func collect() (func(uint32, []byte, []byte) error, *[]string) {
+	got := &[]string{}
+	return func(_ uint32, k, v []byte) error {
+		*got = append(*got, string(k)+"="+string(v))
+		return nil
+	}, got
+}
+
+func none(uint64) bool { return false }
+
+func TestMapCombineReduce(t *testing.T) {
+	h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: words, UseCombiner: true})
+	if !h.HasCombiner() {
+		t.Error("no combiner")
+	}
+	for _, c := range []struct {
+		fn   pb.UdfFunction
+		in   *records
+		want []string
+	}{
+		{Map, recs("0=a b", "4=a"), []string{"a=1", "b=1", "a=1"}},
+		{Combine, recs("a=1", "a=1", "b=1"), []string{"a=2", "b=1"}},
+		{Reduce, recs("a=2", "a=5", "c=6"), []string{"a=7", "c=6"}},
+		{Reduce, recs(), []string{}},
+	} {
+		emit, got := collect()
+		if err := h.Call(c.fn, c.in, none, emit); err != nil {
+			t.Fatal(c.fn, err)
+		}
+		if !slices.Equal(*got, c.want) {
+			t.Errorf("%v: got %v, want %v", c.fn, *got, c.want)
+		}
+	}
+}
+
+func TestCombinerIsUsedOnlyIfTheJobAsks(t *testing.T) {
+	if mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: words}).HasCombiner() {
+		t.Error("has a combiner nobody asked for")
+	}
+}
+
+// TestCallInsideACall runs the combiner while the mapper is half way through
+// a record, as a full sort buffer does.
+func TestCallInsideACall(t *testing.T) {
+	defer func(n int) { flushBytes = n }(flushBytes)
+	flushBytes = 1 // of what the worker sends; the host has its own
+	t.Setenv("UDFHOST_TEST_FLUSH", "1")
+	h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: words, UseCombiner: true})
+	var got []string
+	err := h.Call(Map, recs("0=a b", "4=c"), none, func(_ uint32, k, v []byte) error {
+		emit, combined := collect()
+		if err := h.Call(Combine, recs(string(k)+"=1", string(k)+"=2"), none, emit); err != nil {
+			return err
+		}
+		got = append(got, *combined...)
+		return nil
+	})
+	if want := []string{"a=3", "b=3", "c=3"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("got %v, %v; want %v", got, err, want)
+	}
+}
+
+// TestBatches checks that groups and records keep their numbers and their
+// values however the input is cut into messages, and that skipped ones are
+// left out (§4.6).
+func TestBatches(t *testing.T) {
+	src := strings.ReplaceAll(words, "return out.Emit(key,", `if string(key) == "e" { panic("e") }
+	return out.Emit(key,`)
+	pairs := []string{"a=1", "a=2", "a=3", "b=1", "c=1", "c=1", "d=4", "e=1"}
+	for _, size := range []int{1, 20, 40, 1 << 20} {
+		defer func(n int) { flushBytes = n }(flushBytes)
+		flushBytes = size
+		h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: src})
+		emit, got := collect()
+		var skipped []uint64
+		skip := func(n uint64) bool {
+			if n == 1 || n == 2 {
+				skipped = append(skipped, n)
+			}
+			return n == 1 || n == 2
+		}
+		err := h.Call(Reduce, recs(pairs[:7]...), skip, emit)
+		if want := []string{"a=6", "d=4"}; err != nil || !slices.Equal(*got, want) {
+			t.Errorf("size %d: got %v, %v; want %v", size, *got, err, want)
+		}
+		if !slices.Equal(skipped, []uint64{1, 2}) {
+			t.Errorf("size %d: asked to skip %v", size, skipped)
+		}
+		var f *Failure
+		if err := h.Call(Reduce, recs(pairs...), none, emit); !errors.As(err, &f) || f.Record == nil || *f.Record != 4 {
+			t.Errorf("size %d: got %v; want a crash on group 4", size, err)
+		}
+	}
+}
+
+func TestOwnPartitioner(t *testing.T) {
+	src := words + "\nfunc Partition(key []byte, r uint32) uint32 { return r - 1 }\n"
+	for _, c := range []struct {
+		partitioner string
+		want        uint32
+	}{{"", 4}, {"hash", api.HashPartitioner.Partition([]byte("a"), 5)}} {
+		h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: src, NumReduceTasks: 5, Partitioner: c.partitioner})
+		err := h.Call(Map, recs("0=a"), none, func(p uint32, _, _ []byte) error {
+			if p != c.want {
+				t.Errorf("%q: partition %d, want %d", c.partitioner, p, c.want)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestContext(t *testing.T) {
+	src := strings.Replace(words, `"strconv"`, `"fmt"
+	"log/slog"
+	"strconv"`, 1)
+	src = strings.Replace(src, "for _, w", `ctx.Count("seen", 2)
+	ctx.Logger().With("p", ctx.Param("p")).Warn("at", slog.String("key", string(key)))
+	fmt.Println("printed", ctx.Input(), ctx.Task().Index)
+	f, err := ctx.SideOutput("side")
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(value); err != nil {
+		return err
+	}
+	if _, err := ctx.SideOutput("empty"); err != nil {
+		return err
+	}
+	for _, w`, 1)
+	tc := newTestContext()
+	h := mustOpen(t, tc, &pb.JobSpec{ProgramSource: src, Params: map[string]string{"p": "q r"}})
+	emit, _ := collect()
+	if err := h.Call(Map, recs("0=x", "1=y"), none, emit); err != nil {
+		t.Fatal(err)
+	}
+	h.Close() // the end of standard error
+	if tc.counts["seen"] != 4 {
+		t.Errorf("counts %v", tc.counts)
+	}
+	if tc.side["side"].String() != "xy" || tc.side["empty"] == nil {
+		t.Errorf("side files %v", tc.side)
+	}
+	for _, want := range []string{
+		`level=WARN msg="at p=\"q r\" key=1"`, `msg="printed /in/a.txt 3" stream=stderr`,
+	} {
+		if !strings.Contains(tc.logged.String(), want) {
+			t.Errorf("log has no %q:\n%s", want, tc.logged)
+		}
+	}
+}
+
+func TestLargeSideOutputIsSentAsItGrows(t *testing.T) {
+	src := strings.Replace(words, "for _, w", `f, _ := ctx.SideOutput("side")
+	for i := 0; i < 40; i++ {
+		if _, err := f.Write(make([]byte, 64<<10)); err != nil {
+			return err
+		}
+	}
+	for _, w`, 1)
+	tc := newTestContext()
+	h := mustOpen(t, tc, &pb.JobSpec{ProgramSource: src})
+	emit, got := collect()
+	if err := h.Call(Map, recs("0=x"), none, emit); err != nil || tc.side["side"].Len() != 40*64<<10 || len(*got) != 1 {
+		t.Errorf("%v; %d bytes; %v", err, tc.side["side"].Len(), *got)
+	}
+}
+
+func TestFailures(t *testing.T) {
+	inMap := func(code string) string { return strings.Replace(words, "for _, w", code+"\n\tfor _, w", 1) }
+	withFmt := func(src string) string {
+		return strings.Replace(src, `"strconv"`, "\"errors\"\n\t\"os\"\n\t\"strconv\"", 1)
+	}
+	unused := "\nvar _ = errors.New\nvar _ = os.Exit\n"
+	for _, c := range []struct {
+		name, src, want string
+		record          bool
+	}{
+		{"panic", inMap(`panic("boom")`), "panic: boom", true},
+		{"error", withFmt(inMap(`return errors.New("no")`)) + unused, "no", false},
+		// The interpreter turns this into a panic.
+		{"exit", withFmt(inMap(`os.Exit(7)`)) + unused, "os.Exit(7)", true},
+		{"side name", inMap(`if _, err := ctx.SideOutput("_x"); err != nil { return err }`), `bad side output name "_x"`, false},
+	} {
+		h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: c.src})
+		emit, _ := collect()
+		err := h.Call(Map, recs("0=a"), none, emit)
+		var f *Failure
+		if err == nil || !strings.Contains(err.Error(), c.want) || c.record != (errors.As(err, &f) && f.Record != nil) {
+			t.Errorf("%s: got %v", c.name, err)
+		}
+	}
+	_, err := open(t, context.Background(), newTestContext(), &pb.JobSpec{ProgramSource: "package job"})
+	var f *Failure
+	if !errors.As(err, &f) || !f.Fatal || f.Error() != "job.go: job file: it has no Map" {
+		t.Errorf("a bad job file: %v", err)
+	}
+	h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: strings.Replace(words, "Emit(key,", "Emit([]byte(\"z\"),", 1), UseCombiner: true})
+	emit, _ := collect()
+	if err := h.Call(Combine, recs("a=1"), none, emit); err == nil || !strings.Contains(err.Error(), `combiner emitted key "z" while combining "a"`) {
+		t.Errorf("a combiner that changes the key: %v", err)
+	}
+}
+
+// TestTheHostDies checks a crash that user code cannot report, such as one of
+// the interpreter's own.
+func TestTheHostDies(t *testing.T) {
+	sh := func(script string) api.Program {
+		return Program(&pb.JobSpec{Program: "x"}, []string{"sh", "-c", script})
+	}
+	h, err := Open(context.Background(), sh("head -c 1 >/dev/null; "+ready+`; echo last words >&2; exit 7`), newTestContext())
+	if err != nil {
+		t.Fatal(err)
+	}
+	emit, _ := collect()
+	if err := h.Call(Map, recs("0=a"), none, emit); err == nil || !strings.Contains(err.Error(), "exit status 7: last words") {
+		t.Errorf("got %v", err)
+	}
+	if _, err := Open(context.Background(), sh("exit 0"), newTestContext()); err == nil || !strings.Contains(err.Error(), "ended early") {
+		t.Errorf("a host that does nothing: %v", err)
+	}
+	if _, err := Open(context.Background(), sh(`printf '\0\0\0\0'; sleep 60`), newTestContext()); err == nil || !strings.Contains(err.Error(), "ready") {
+		t.Errorf("a host that is not ready: %v", err)
+	}
+}
+
+// ready is a shell command that says that the host is ready.
+const ready = `printf '\0\0\0\2\72\0'`
+
+// TestWorkerErrors checks that the worker's own errors come back as they are.
+func TestWorkerErrors(t *testing.T) {
+	oops := errors.New("oops")
+	tc := newTestContext()
+	emit, _ := collect()
+	h := mustOpen(t, tc, &pb.JobSpec{ProgramSource: words})
+	if err := h.Call(Map, &records{err: oops}, none, emit); !errors.Is(err, oops) {
+		t.Errorf("a bad input: %v", err)
+	}
+	h = mustOpen(t, tc, &pb.JobSpec{ProgramSource: words})
+	if err := h.Call(Map, recs("0=a"), none, func(uint32, []byte, []byte) error { return oops }); !errors.Is(err, oops) {
+		t.Errorf("a bad output: %v", err)
+	}
+	src := strings.Replace(words, "for _, w", `ctx.SideOutput("full"); for _, w`, 1)
+	h = mustOpen(t, tc, &pb.JobSpec{ProgramSource: src})
+	if err := h.Call(Map, recs("0=a"), none, emit); err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Errorf("a full disk: %v", err)
+	}
+}
+
+func TestCancelEndsUserCode(t *testing.T) {
+	src := strings.Replace(words, "for _, w", "for { }\n\tfor _, w", 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	h, err := open(t, ctx, newTestContext(), &pb.JobSpec{ProgramSource: src})
+	if err == nil {
+		emit, _ := collect()
+		err = h.Call(Map, recs("0=a"), none, emit)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestCloseDoesNotWaitForStrayGoroutines(t *testing.T) {
+	defer func(d time.Duration) { exitGrace = d }(exitGrace)
+	exitGrace = 50 * time.Millisecond
+	h, err := Open(context.Background(), Program(&pb.JobSpec{Program: "x"}, []string{"sh", "-c", ready + "; sleep 60"}), newTestContext())
+	if err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	h.Close()
+	if d := time.Since(began); d > 10*time.Second {
+		t.Errorf("Close took %v", d)
+	}
+}
+
+func TestAProgramInThisProcessNeedsNoHost(t *testing.T) {
+	p := api.Program{Mapper: api.MapFunc(func(api.Context, []byte, []byte, api.Emitter) error { return nil })}
+	if h, err := Open(context.Background(), p, newTestContext()); h != nil || err != nil {
+		t.Errorf("got %v, %v", h, err)
+	}
+}
+
+func TestNoHostForTheLanguage(t *testing.T) {
+	p := Program(&pb.JobSpec{Program: "wc.x", ProgramLanguage: "x"}, nil)
+	_, err := Open(context.Background(), p, newTestContext())
+	if err == nil || !strings.Contains(err.Error(), "wc.x is a x job file") {
+		t.Errorf("Open: %v", err)
+	}
+	if err := errors.Join(p.Mapper.Map(nil, nil, nil, nil), p.Reducer.Reduce(nil, nil, nil, nil)); err == nil {
+		t.Error("the functions run in this process")
+	}
+	if _, err = Open(context.Background(), Program(&pb.JobSpec{}, []string{"/no/such/host"}), newTestContext()); err == nil {
+		t.Error("a missing host started")
+	}
+}
+
+func TestCheck(t *testing.T) {
+	t.Setenv("UDFHOST_TEST_HOST", "1")
+	exe, _ := os.Executable()
+	if err := Check([]string{exe}); err != nil {
+		t.Error(err)
+	}
+	if err := Check([]string{"sh", "-c", "echo No module named x >&2; exit 1"}); err == nil || !strings.Contains(err.Error(), "No module named x") {
+		t.Errorf("got %v", err)
+	}
+}
+
+// serve runs the host on requests written in advance: the two sides take
+// turns, so they are known.
+func serve(reqs ...*pb.UdfRequest) ([]*pb.UdfReply, error) {
+	var in, out bytes.Buffer
+	for _, r := range reqs {
+		if err := writeMessage(&in, r); err != nil {
+			return nil, err
+		}
+	}
+	err := Serve(&in, &out)
+	var got []*pb.UdfReply
+	for out.Len() > 0 {
+		r := &pb.UdfReply{}
+		if err := readMessage(&out, r); err != nil {
+			return nil, err
+		}
+		got = append(got, r)
+	}
+	return got, err
+}
+
+func TestServeRefusesWhatTheProtocolDoesNotAllow(t *testing.T) {
+	start := &pb.UdfRequest{Request: &pb.UdfRequest_Start{Start: &pb.UdfStart{
+		Job:     &pb.JobSpec{Program: "job.go", ProgramSource: words, NumReduceTasks: 1},
+		Attempt: &pb.TaskAttemptId{Task: &pb.TaskId{Kind: pb.TaskKind_TASK_KIND_REDUCE}},
+	}}}
+	call := func(f pb.UdfFunction) *pb.UdfRequest {
+		return &pb.UdfRequest{Request: &pb.UdfRequest_Call{Call: &pb.UdfCall{Function: f}}}
+	}
+	proceed := &pb.UdfRequest{Request: &pb.UdfRequest_Proceed{Proceed: &pb.UdfContinue{}}}
+	for _, c := range []struct {
+		name, want string
+		reqs       []*pb.UdfRequest
+	}{
+		{"nothing", "", []*pb.UdfRequest{start}},
+		{"no start", "want a start", []*pb.UdfRequest{call(Map)}},
+		{"no function", "unknown function", []*pb.UdfRequest{start, call(0)}},
+		{"no combiner", "unknown function", []*pb.UdfRequest{start, call(Combine)}},
+		{"not a call", "want a call", []*pb.UdfRequest{start, proceed}},
+		{"not records", "want records", []*pb.UdfRequest{start, call(Map), proceed}},
+		{"gone", "EOF", []*pb.UdfRequest{start, call(Reduce)}},
+	} {
+		_, err := serve(c.reqs...)
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: got %v, want %q", c.name, err, c.want)
+		}
+	}
+	var in bytes.Buffer
+	_ = binary.Write(&in, binary.BigEndian, uint32(maxMessage+1))
+	if err := readMessage(&in, &pb.UdfReply{}); err == nil || !strings.Contains(err.Error(), "too big") {
+		t.Errorf("a message of %d bytes: %v", maxMessage+1, err)
+	}
+}
+
+var (
+	_ extsort.Records = (*records)(nil)
+	_ proto.Message   = (*pb.UdfReply)(nil)
+)

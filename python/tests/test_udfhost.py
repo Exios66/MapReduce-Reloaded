@@ -1,0 +1,303 @@
+"""Tests for running job files in a host process, the worker's side (ADR
+0029). They use the Python host, which test_udf.py tests, because it needs no
+build; tests/test_interop_e2e.py runs Go job files in Go's."""
+
+import logging
+import os
+import sys
+import threading
+import time
+
+import pytest
+
+from mapreduce_reloaded import jobfile, task, udfhost
+from mapreduce_reloaded.api import Context, JobSpec, TaskID
+from mapreduce_reloaded.formats import Split
+from mapreduce_reloaded.gen.mapreduce.v1 import types_pb2
+from mapreduce_reloaded.scope import Cancelled, Scope
+
+HOST = [sys.executable, "-m", "mapreduce_reloaded.udf"]
+
+# Uses everything a job file can: its own partitioner, a combiner, counters,
+# parameters, logs and side files.
+JOB = """
+import logging
+from mapreduce_reloaded.api import Program, mapper, reducer
+
+@mapper
+def m(ctx, k, v):
+    ctx.count("lines")
+    for w in v.split():
+        if w == b"poison":
+            raise RuntimeError("poison")
+        yield w, b"1"
+
+@reducer
+def total(ctx, k, vs):
+    yield k, b"%d" % sum(map(int, vs))
+
+@reducer
+def r(ctx, k, vs):
+    ctx.logger.info("group %s", k.decode())
+    ctx.side_output(f"keys-{ctx.task.index}").write(k + b"\\n")
+    if k == b"bad":
+        raise ValueError("bad key")
+    yield k + ctx.params["mark"].encode(), b"%d" % sum(map(int, vs))
+
+program = Program(m, r, combiner=total, partitioner=lambda k, r: len(k) % r)
+"""
+
+
+def job(source=JOB, **fields):
+    """Returns the job message of a job file."""
+    fields = {"num_reduce_tasks": 1, "use_combiner": True, "params": {"mark": "!"}} | fields
+    return types_pb2.JobSpec(
+        program="job.py", program_source=source, program_language="python", **fields
+    )
+
+
+def opened(source=JOB, command=HOST, scope=None, ctx=None, **fields):
+    ctx = ctx or Context(TaskID("map", 3, 1), input="/in/a.txt")
+    return udfhost.opened(udfhost.program(job(source, **fields), command), ctx, scope or Scope())
+
+
+def run(program, tmp_path, name, r=4):
+    """Runs a small job's tasks, skipping its bad line and its bad key.
+    Returns its output files and counters."""
+    text = tmp_path / "in.txt"
+    if not text.exists():
+        lines = [f"w{i % 50} {'x' * (i % 9)} common words" for i in range(20000)]
+        lines[8:8] = ["a poison line", "and a bad key"]
+        text.write_text("\n".join(lines) + "\n")
+    out, work = tmp_path / name, tmp_path / f"{name}-work"
+    work.mkdir()
+    spec = JobSpec(program, (str(text),), str(out), r, params={"mark": "!"})
+    task.setup(str(out))
+    split, id = Split(str(text), 0, text.stat().st_size), TaskID("map", 0)
+    seen = []
+    with pytest.raises(task.CrashError, match="poison") as e:
+        task.run_map(spec, id, split, str(work))
+    assert e.value.record == 8
+    counts = task.run_map(spec, id, split, str(work), skip=[8], progress=seen.append)[1]
+    assert seen == sorted(seen) and seen[-1] == 1.0
+    for i in range(r):
+        id, skip = TaskID("reduce", i), []
+        while True:
+            try:
+                with task.open_sources([task.map_output(str(work), 0, i)]) as sources:
+                    got = task.run_reduce(spec, id, sources, skip=skip)
+                break
+            except task.CrashError as e:
+                assert "bad key" in str(e) and not skip
+                skip = [e.record]
+        counts = {k: counts.get(k, 0) + got.get(k, 0) for k in counts | got}
+    task.cleanup(str(out))
+    return {p.name: p.read_bytes() for p in out.iterdir()}, counts
+
+
+def test_hosted_attempts_match(tmp_path, monkeypatch):
+    # Small enough for the combiner to run in the middle of a map call.
+    monkeypatch.setattr(task, "DEFAULT_BUDGET", 1 << 20)
+    want, want_counts = run(jobfile.load(JOB), tmp_path, "native")
+    got, counts = run(udfhost.program(job(num_reduce_tasks=4), HOST), tmp_path, "hosted")
+    assert got == want and len(got) == 8
+    assert counts == want_counts
+    assert counts["skipped.records"] == 2 and counts["combine.output.records"] > 100
+
+
+def test_an_error_that_names_no_record_blames_none(tmp_path):
+    bad = JOB.replace("len(k) % r", "9")
+    with pytest.raises(udfhost.UserError, match="the partitioner returned 9"):
+        run_map(udfhost.program(job(bad), HOST), tmp_path)
+
+
+def run_map(program, tmp_path):
+    text = tmp_path / "in.txt"
+    text.write_text("a line\n")
+    spec = JobSpec(program, (str(text),), str(tmp_path / "out"), 1, params={"mark": "!"})
+    task.run_map(spec, TaskID("map", 0), Split(str(text), 0, 7), str(tmp_path))
+
+
+def test_the_worker_partitions_if_the_job_does_not():
+    source = JOB.replace(", partitioner=lambda k, r: len(k) % r", "")
+    for fields in ({"source": source}, {"partitioner": "hash"}):
+        with opened(**fields, num_reduce_tasks=5) as host:
+            got = list(host.call(udfhost.MAP, [(b"", b"a b c")]))
+        assert [p for p, _, _ in got] == [udfhost.partition(k, 5) for _, k, _ in got]
+
+
+def test_batches(monkeypatch):
+    """Records and groups keep their numbers through batches of any size and
+    whatever is skipped, and a group may span batches."""
+    monkeypatch.setattr(udfhost, "FLUSH_BYTES", 40)
+    source = """
+from mapreduce_reloaded.api import Program, mapper, reducer
+@mapper
+def m(ctx, k, v): yield k, v
+@reducer
+def r(ctx, k, vs): yield k, b"+".join(vs)
+program = Program(m, r)
+"""
+    pairs = [(b"%d" % (i // 7), b"%d" % i) for i in range(40)]
+    with opened(source) as host:
+        skip = {0, 5, 6, 39}
+        got = [(k, v) for _, k, v in host.call(udfhost.MAP, pairs, skip.__contains__)]
+        assert got == [p for i, p in enumerate(pairs) if i not in skip]
+        for skip in ({}, {0}, {1, 2}, {5}, set(range(6))):
+            got = [(k, v) for _, k, v in host.call(udfhost.REDUCE, pairs, skip.__contains__)]
+            want = [
+                (b"%d" % g, b"+".join(v for k, v in pairs if k == b"%d" % g))
+                for g in range(6)
+                if g not in skip
+            ]
+            assert got == want
+        assert list(host.call(udfhost.MAP, [])) == []
+
+
+@pytest.mark.parametrize(
+    "old, new, message, record",
+    [
+        ('"lines"', '"lines" + 1', "TypeError", 0),
+        ("len(k) % r", "9", "the partitioner returned 9; there are 1 partitions", None),
+        ("import logging", "import nothing_like_it", "job.py: job file: ModuleNotFound", None),
+    ],
+)
+def test_user_errors(old, new, message, record):
+    assert old in JOB
+    with pytest.raises(udfhost.UserError, match=message) as e:
+        with opened(JOB.replace(old, new)) as host:
+            list(host.call(udfhost.MAP, [(b"", b"a")]))
+    assert e.value.record == record
+    assert e.value.fatal == ("job file" in message)
+
+
+def test_what_user_code_prints_and_logs_is_logged(caplog):
+    caplog.set_level(logging.DEBUG)
+    log = logging.getLogger("attempt")
+    with opened(
+        JOB.replace('ctx.count("lines")', 'print("printed"); ctx.logger.error("said")'),
+        ctx=Context(TaskID("map", 0), logger=log),
+    ) as host:
+        list(host.call(udfhost.MAP, [(b"", b"")]))
+    got = {(r.name, r.levelname, r.message) for r in caplog.records}
+    assert got == {("attempt", "INFO", "printed"), ("attempt", "ERROR", "said")}
+
+
+def test_the_host_dies():
+    dying = JOB.replace('ctx.count("lines")', "import os; print('last words'); os._exit(7)")
+    with pytest.raises(udfhost.HostError, match="ended early: exit status 7: last words"):
+        with opened(dying) as host:
+            list(host.call(udfhost.MAP, [(b"", b"")]))
+    with pytest.raises(udfhost.HostError, match="ended early: exit status 0"):
+        with opened(command=["true"]):
+            pass
+    with pytest.raises(udfhost.HostError, match="/no/such"):
+        with opened(command=["/no/such"]):
+            pass
+
+
+# A host that answers each request with the next of REPLIES.
+FAKE = """
+import struct, sys
+from mapreduce_reloaded.gen.mapreduce.v1.udf_pb2 import *
+for reply in [REPLIES]:
+    sys.stdin.buffer.read(struct.unpack(">I", sys.stdin.buffer.read(4))[0])
+    data = reply.SerializeToString()
+    sys.stdout.buffer.write(struct.pack(">I", len(data)) + data)
+    sys.stdout.buffer.flush()
+"""
+
+
+@pytest.mark.parametrize(
+    "replies, error, message",
+    [
+        ("UdfReply(done=UdfDone())", udfhost.HostError, "did not say that it is ready"),
+        (
+            "UdfReply(ready=UdfReady()), UdfReply(keys=[b''], values=[b''], partitions=[1])",
+            udfhost.UserError,
+            "the partitioner returned 1; there are 1 partitions",
+        ),
+    ],
+)
+def test_a_host_that_breaks_the_protocol(replies, error, message):
+    command = [sys.executable, "-c", FAKE.replace("REPLIES", replies)]
+    with pytest.raises(error, match=message):
+        with opened(command=command) as host:
+            list(host.call(udfhost.MAP, [(b"", b"a")]))
+
+
+def test_a_host_that_has_gone_before_the_next_request():
+    source = "import os, threading\nthreading.Timer(0.2, os._exit, [3]).start()\n" + JOB
+    with pytest.raises(udfhost.HostError, match="ended early: exit status 3"):
+        with opened(source) as host:
+            assert host._p.wait(30) == 3
+            list(host.call(udfhost.MAP, [(b"", b"a")]))
+
+
+def test_an_input_error_ends_the_call():
+    def broken():
+        yield b"", b"a"
+        raise EOFError("cut short")
+
+    with pytest.raises(EOFError, match="cut short"):
+        with opened() as host:
+            list(host.call(udfhost.MAP, broken()))
+
+
+def test_a_cancel_ends_user_code():
+    source = JOB.replace('ctx.count("lines")', "import time; time.sleep(60)")
+    scope, began = Scope(), time.monotonic()
+    with pytest.raises(Cancelled):
+        with opened(source, scope=scope) as host:
+            threading.Timer(0.1, scope.cancel).start()
+            list(host.call(udfhost.MAP, [(b"", b"")]))
+    assert time.monotonic() - began < 30
+
+
+def test_close_does_not_wait_for_what_user_code_left_running(monkeypatch):
+    monkeypatch.setattr(udfhost, "EXIT_GRACE", 0.2)
+    left = "import atexit, subprocess, time; atexit.register(time.sleep, 60)"
+    left += "; subprocess.Popen(['sleep', '20'])"
+    began = time.monotonic()
+    with opened(JOB.replace('ctx.count("lines")', left)) as host:
+        list(host.call(udfhost.MAP, [(b"", b"")]))
+    assert time.monotonic() - began < 15
+
+
+def test_a_program_in_this_process_needs_no_host():
+    with udfhost.opened(jobfile.load(JOB), Context(TaskID("map", 0)), Scope()) as host:
+        assert host is None
+    p = udfhost.program(job(), HOST)
+    with pytest.raises(RuntimeError, match="job.py"):
+        list(p.mapper(None, b"", b""))
+
+
+def test_no_combiner_unless_the_job_asks():
+    for use in (False, True):
+        with opened(use_combiner=use) as host:
+            assert host.has_combiner == use
+
+
+def test_check():
+    udfhost.check(HOST)
+    with pytest.raises(ValueError, match="No module named mapreduce_reloadedx"):
+        udfhost.check([sys.executable, "-m", "mapreduce_reloadedx"])
+    with pytest.raises(ValueError, match="/no/such"):
+        udfhost.check(["/no/such"])
+
+
+def test_command():
+    assert udfhost.command("go", "bin/mr") == ["bin/mr", "udf-host"]
+
+
+def test_side_files_of_a_failed_attempt_are_removed(tmp_path):
+    (tmp_path / "in.txt").write_text("bad\n")
+    p = udfhost.program(job(params={"mark": "!"}), HOST)
+    spec = JobSpec(p, (str(tmp_path / "in.txt"),), str(tmp_path / "out"), 1, params={"mark": "!"})
+    task.setup(spec.output)
+    task.run_map(spec, TaskID("map", 0), Split(spec.inputs[0], 0, 4), str(tmp_path))
+    with pytest.raises(task.CrashError):
+        with task.open_sources([task.map_output(str(tmp_path), 0, 0)]) as sources:
+            task.run_reduce(spec, TaskID("reduce", 0), sources)
+    assert os.listdir(spec.output) == [task.TEMP_DIR]
+    assert os.listdir(os.path.join(spec.output, task.TEMP_DIR)) == []

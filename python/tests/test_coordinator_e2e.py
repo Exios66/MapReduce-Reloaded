@@ -83,9 +83,10 @@ class Cluster:
     """A coordinator and workers on free localhost ports, each "go" or
     "python"."""
 
-    def __init__(self, bin_dir, tmp, workers, wal, procs, coordinator="python"):
+    def __init__(self, bin_dir, tmp, workers, wal, procs, coordinator="python", hosts=False):
         """Starts the coordinator, then the workers: a number of Go ones, or a
-        list of kinds."""
+        list of kinds. With hosts each runs the other language's job files
+        too (ADR 0029)."""
         self.kind = coordinator
         self.bin, self.procs = bin_dir, procs
         self.addr, self.tmp = free_port(), tmp / "workers"
@@ -99,6 +100,10 @@ class Cluster:
             port = free_port()
             args = [*self._command("worker", kind), "-coordinator", self.addr, "-listen", port]
             args += ["-advertise", port, "-min-free-mib", "1"]
+            if hosts and kind == "go":
+                args += ["-python", sys.executable]
+            elif hosts:
+                args += ["-mr", str(self.bin / "mr")]
             self.workers.append(self._start(f"worker {i}", args, {"TMPDIR": str(self.tmp)}))
 
     def _command(self, name, kind):

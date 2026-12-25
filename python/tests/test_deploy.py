@@ -260,12 +260,47 @@ def test_python_workers_override_mixes_the_cluster(docker_compose):
     assert (go["mem_limit"], go["cpus"]) == (py["mem_limit"], py["cpus"])
     assert py["volumes"] == go["volumes"] and py["logging"] == go["logging"]
     assert py["networks"]["default"]["aliases"] == ["worker"]
-    # The same flags: only the program differs.
-    assert py["command"] == go["command"][1:]
-    build = py["build"]
+    # The same flags, and mr for Go job files (ADR 0029): only the program
+    # differs.
+    assert py["command"] == [*go["command"][1:], "-mr", "mr"]
+    dockerfile = check_python_image(py)
+    assert '["python", "-m", "mapreduce_reloaded.worker"]' in dockerfile
+
+
+def check_python_image(service):
+    """Checks that service is built from both languages' code, and returns
+    its Dockerfile."""
+    build = service["build"]
+    assert service["image"] == "mapreduce-reloaded-python"
     assert Path(build["context"]) == ROOT / "python"
-    dockerfile = (ROOT / "python" / build["dockerfile"]).resolve()
-    assert '["python", "-m", "mapreduce_reloaded.worker"]' in dockerfile.read_text()
+    contexts = build["additional_contexts"]
+    if isinstance(contexts, list):  # as some versions of Compose print them
+        contexts = dict(c.split("=", 1) for c in contexts)
+    assert {n: (COMPOSE.parent / p).resolve() for n, p in contexts.items()} == {"go": ROOT / "go"}
+    text = (ROOT / "python" / build["dockerfile"]).resolve().read_text()
+    assert "/dist/worker /dist/mr /usr/local/bin/" in text
+    return text
+
+
+def test_python_udf_override_runs_python_on_go_workers(docker_compose):
+    """The usual four Go workers, in an image with Python (ADR 0029)."""
+
+    def worker(*files):
+        result = subprocess.run(
+            [*docker_compose, *files, "config", "--format", "json"],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=os.environ | {"COMPOSE_PROFILES": ""},
+            timeout=30,
+        )
+        return json.loads(result.stdout)["services"]["worker"]
+
+    go, py = worker(), worker("-f", str(COMPOSE.with_name("python-udf.yaml")))
+    check_python_image(py)
+    assert [*py["entrypoint"], *py["command"]] == [*go["command"], "-python", "python"]
+    for key in ("deploy", "mem_limit", "cpus", "volumes", "logging", "environment", "networks"):
+        assert py[key] == go[key], key
 
 
 def test_promtool_config():

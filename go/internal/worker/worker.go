@@ -18,6 +18,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -37,6 +38,7 @@ import (
 	"github.com/exios66/mapreduce-reloaded/go/internal/shuffle"
 	"github.com/exios66/mapreduce-reloaded/go/internal/storage"
 	"github.com/exios66/mapreduce-reloaded/go/internal/task"
+	"github.com/exios66/mapreduce-reloaded/go/internal/udfhost"
 	"github.com/exios66/mapreduce-reloaded/go/internal/wire"
 	"github.com/exios66/mapreduce-reloaded/go/pkg/api"
 )
@@ -63,6 +65,8 @@ type Worker struct {
 	// KeepEndedJobs keeps the map output of jobs that have ended, for
 	// debugging and for tests that inspect it.
 	KeepEndedJobs bool
+	// Hosts run job files in other languages than Go (ADR 0029).
+	Hosts udfhost.Hosts
 }
 
 // New returns a worker that writes map output under workDir. If
@@ -73,11 +77,13 @@ func New(coordinator pb.CoordinatorServiceClient, workDir string, info *pb.Worke
 }
 
 // Capabilities says what this program's workers can run, for WorkerInfo: the
-// programs compiled into it, Go job files, and every codec and storage
-// backend it has (ADR 0027).
-func Capabilities() *pb.WorkerCapabilities {
+// programs compiled into it, job files in Go and in the languages of hosts,
+// and every codec and storage backend it has (ADR 0027).
+func Capabilities(hosts udfhost.Hosts) *pb.WorkerCapabilities {
 	return &pb.WorkerCapabilities{
-		Programs: api.Programs(), JobFileLanguages: []string{"go"}, Codecs: kv.Codecs(), StorageSchemes: storage.Schemes(),
+		Programs:         api.Programs(),
+		JobFileLanguages: append([]string{wire.LanguageGo}, slices.Sorted(maps.Keys(hosts))...),
+		Codecs:           kv.Codecs(), StorageSchemes: storage.Schemes(),
 	}
 }
 
@@ -365,7 +371,7 @@ func (w *Worker) attemptLogger(attempt *pb.TaskAttemptId) *slog.Logger {
 // calls progress, if not nil, with the fraction of the split read (see
 // task.WithProgress).
 func (w *Worker) runMap(ctx context.Context, m *pb.MapTask, log *slog.Logger, progress func(float64)) ([]*pb.PartitionLocation, map[string]int64, error) {
-	spec, err := wire.JobSpec(m.GetJob())
+	spec, err := wire.JobSpec(m.GetJob(), w.Hosts)
 	if err != nil {
 		return nil, nil, &fatalError{err}
 	}
@@ -421,7 +427,7 @@ func (w *Worker) runMap(ctx context.Context, m *pb.MapTask, log *slog.Logger, pr
 // merge fetches and reduces in one pass, with no separate copy and sort
 // phases, so the bytes read from all the sources measure the whole task.
 func (w *Worker) runReduce(ctx context.Context, m *pb.ReduceTask, log *slog.Logger, progress func(float64)) (counts map[string]int64, err error) {
-	spec, err := wire.JobSpec(m.GetJob())
+	spec, err := wire.JobSpec(m.GetJob(), w.Hosts)
 	if err != nil {
 		return nil, &fatalError{err}
 	}
@@ -520,7 +526,8 @@ func (w *Worker) report(id *pb.TaskAttemptId, log *slog.Logger, outputs []*pb.Pa
 			failure.LostOutput = lost.src
 		}
 		var fatal *fatalError
-		failure.Fatal = errors.As(err, &fatal)
+		var user *udfhost.Failure
+		failure.Fatal = errors.As(err, &fatal) || errors.As(err, &user) && user.Fatal
 		var crash *task.CrashError
 		if errors.As(err, &crash) {
 			failure.FailedRecord = &crash.Record

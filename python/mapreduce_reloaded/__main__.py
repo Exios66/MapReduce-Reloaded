@@ -5,11 +5,12 @@
         [--intermediate-codec none|zstd|snappy] [--output-codec none|zstd|snappy]
         PROGRAM OUTPUT_DIR INPUT...
 
-PROGRAM is an example name, such as wordcount, or module:attribute naming a
-Program. Inputs may be files or glob patterns. Each --param is passed to the
-program, which reads it from ctx.params. Counters are printed to standard
-error. Only local mode exists here (§4.7): go/cmd/mr submits jobs to a
-cluster. Compression needs the optional zstandard and python-snappy packages.
+PROGRAM is an example name, such as wordcount, module:attribute naming a
+Program, or the path of a Python job file, ending in .py (ADR 0029). Inputs
+may be files or glob patterns. Each --param is passed to the program, which
+reads it from ctx.params. Counters are printed to standard error. Only local
+mode exists here (§4.7): go/cmd/mr submits jobs to a cluster. Compression needs
+the optional zstandard and python-snappy packages.
 """
 
 import argparse
@@ -17,7 +18,7 @@ import importlib
 import sys
 import tempfile
 
-from mapreduce_reloaded import local, split
+from mapreduce_reloaded import jobfile, local, split
 from mapreduce_reloaded.api import JobSpec, Program
 from mapreduce_reloaded.formats import kv, output_format
 
@@ -82,7 +83,11 @@ def param(arg: str) -> tuple[str, str]:
 
 
 def load(name: str) -> Program:
-    """Returns the Program named by an example name or module:attribute."""
+    """Returns the Program named by an example name, module:attribute or the
+    path of a job file."""
+    if name.endswith(".py"):
+        with open(name, encoding="utf-8") as f:
+            return jobfile.load(f.read())
     module, _, attr = name.partition(":")
     if not attr:
         module, attr = f"mapreduce_reloaded.examples.{name}", "program"

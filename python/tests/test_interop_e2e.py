@@ -6,6 +6,7 @@ test_coordinator_e2e.py, whose clusters it uses."""
 
 import json
 import signal
+from pathlib import Path
 
 import pytest
 from test_coordinator_e2e import (  # noqa: F401 - bin_dir and cluster are fixtures
@@ -20,6 +21,16 @@ from test_coordinator_e2e import (  # noqa: F401 - bin_dir and cluster are fixtu
 
 CORPUS = str(ROOT / "testdata/corpus") + "/*.txt"
 COORDINATORS = pytest.mark.parametrize("coordinator", ["go", "python"])
+EXAMPLES, PACKAGED = ROOT / "examples", ROOT / "python/mapreduce_reloaded/examples"
+JOB_FILES = {
+    ("wordcount", "go"): str(EXAMPLES / "wordcount.go"),
+    ("wordcount", "python"): str(EXAMPLES / "wordcount.py"),
+    ("invertedindex", "go"): str(EXAMPLES / "invertedindex.go"),
+    # The built-in Python programs are job files as they are.
+    ("invertedindex", "python"): str(PACKAGED / "invertedindex.py"),
+    ("distsort", "go"): str(EXAMPLES / "distsort.go"),
+    ("distsort", "python"): str(PACKAGED / "distsort.py"),
+}
 WORKERS = {"go": ["go"] * 2, "python": ["python"] * 2, "mixed": ["go", "python"]}
 
 
@@ -34,9 +45,10 @@ def ran(c, kind):
 @COORDINATORS
 @pytest.mark.parametrize("workers", WORKERS)
 def test_matrix(cluster, bin_dir, tmp_path, coordinator, workers):  # noqa: F811
-    """Word count, the inverted index and the distributed sort, with map
-    output on the workers and in shared storage, plain and compressed."""
-    c = cluster(WORKERS[workers], coordinator=coordinator)
+    """Word count, the inverted index and the distributed sort: built into the
+    workers, with map output on the workers and in shared storage, plain and
+    compressed, and as job files in both languages."""
+    c = cluster(WORKERS[workers], coordinator=coordinator, hosts=True)
     examples = json.loads((ROOT / "testdata/examples/jobs.json").read_text())
     for program in ("wordcount", "invertedindex", "distsort"):
         if program == "wordcount":
@@ -46,12 +58,17 @@ def test_matrix(cluster, bin_dir, tmp_path, coordinator, workers):  # noqa: F811
             args = [a for k in sorted(params) for a in ("-param", f"{k}={params[k]}")]
             inputs = [str(ROOT / i) for i in examples[program]["inputs"]]
             want = ROOT / "testdata/examples" / program / "expected/r4"
-        for shuffle, codec in (("worker", "zstd"), ("storage", "none")):
-            out = tmp_path / f"{program}-{shuffle}"
+        for code, shuffle, codec in (
+            (program, "worker", "zstd"),
+            (program, "storage", "none"),
+            (JOB_FILES[program, "go"], "worker", "none"),
+            (JOB_FILES[program, "python"], "worker", "none"),
+        ):
+            out = tmp_path / f"{Path(code).name}-{shuffle}"
             options = ["-shuffle", shuffle, "-intermediate-codec", codec, "-m", "8", "-r", "4"]
-            st = c.wait(c.submit(*options, *args, program, str(out), *inputs), 40)
-            assert st["state"] == "SUCCEEDED", (program, shuffle, st)
-            assert parts(out) == parts(want), (program, shuffle)
+            st = c.wait(c.submit(*options, *args, code, str(out), *inputs), 40)
+            assert st["state"] == "SUCCEEDED", (code, shuffle, st)
+            assert parts(out) == parts(want), (code, shuffle)
     tasks = [m + r for m, r in zip(ran(c, "map"), ran(c, "reduce"), strict=True)]
     assert all(tasks), f"tasks by worker: {tasks}; every worker must have had some"
 
@@ -74,17 +91,56 @@ def test_mixed_cluster_loses_a_worker(cluster, bin_dir, tmp_path, coordinator, k
     assert parts(out) == parts(tmp_path / "ref")
 
 
+BAD_PYTHON_JOB = """
+from mapreduce_reloaded.api import Program, mapper, reducer
+
+@mapper
+def m(ctx, offset, line):
+    if ctx.task.index == 0 and offset == b"0":
+        raise ValueError("bad record")
+    yield line, b""
+
+@reducer
+def r(ctx, key, values):
+    yield key, b""
+
+program = Program(m, r)
+"""
+
+
 @COORDINATORS
-def test_job_files_go_to_go_workers(cluster, bin_dir, tmp_path, coordinator):  # noqa: F811
-    """A Go job file on a mixed cluster runs on its Go worker alone (ADR
-    0027), with bad records skipped as usual."""
-    job_file = tmp_path / "bad.go"
-    job_file.write_text(BAD_JOB)
+def test_job_files_go_to_workers_that_run_them(cluster, bin_dir, tmp_path, coordinator):  # noqa: F811
+    """Without -python and -mr, each job file on a mixed cluster runs on the
+    worker of its language alone (ADR 0027), with bad records skipped as
+    usual."""
     c = cluster(["python", "go"], coordinator=coordinator)
-    out = tmp_path / "out"
+    before = [0, 0]
+    for name, source, other in (("bad.go", BAD_JOB, 0), ("bad.py", BAD_PYTHON_JOB, 1)):
+        (tmp_path / name).write_text(source)
+        out = tmp_path / f"{name}.out"
+        st = c.wait(c.submit("-m", "4", "-r", "2", str(tmp_path / name), str(out), CORPUS), 40)
+        assert st["state"] == "SUCCEEDED" and st["skipped.records"] == "1", (name, st)
+        now = [m + r for m, r in zip(ran(c, "map"), ran(c, "reduce"), strict=True)]
+        assert now[other] == before[other] and now[1 - other] > before[1 - other], (name, now)
+        before = now
+
+
+@COORDINATORS
+@pytest.mark.parametrize("worker, name", [("python", "bad.go"), ("go", "bad.py")])
+def test_a_host_names_the_bad_record(cluster, bin_dir, tmp_path, coordinator, worker, name):  # noqa: F811
+    """A job file in the other language runs in a host, whose user code's
+    crashes say which record they are for, so that it is skipped (§4.6); one
+    that does not load fails its job at once."""
+    c = cluster([worker], coordinator=coordinator, hosts=True)
+    job_file, out = tmp_path / name, tmp_path / "out"
+    job_file.write_text(BAD_JOB if name == "bad.go" else BAD_PYTHON_JOB)
     st = c.wait(c.submit("-m", "4", "-r", "2", str(job_file), str(out), CORPUS), 40)
     assert st["state"] == "SUCCEEDED" and st["skipped.records"] == "1", st
-    assert ran(c, "map")[0] == ran(c, "reduce")[0] == 0
+    assert "bad record" in c.workers[0].output()
+    if name == "bad.py":
+        job_file.write_text("import nothing_like_it\n")
+        st = c.wait(c.submit("-r", "2", str(job_file), str(tmp_path / "none"), CORPUS), 40)
+        assert st["state"] == "FAILED" and "nothing_like_it" in st["error"], st
 
 
 @COORDINATORS

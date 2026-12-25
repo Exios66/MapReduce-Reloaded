@@ -1,6 +1,6 @@
 // Command worker runs tasks for a coordinator until it says to exit.
 //
-//	worker -coordinator host:7070 [-listen :7071] [-advertise host:7071] [-work-dir dir] [-min-free-mib n] [-http :8081] [-log-format text|json] [-log-level debug|info|warn|error]
+//	worker -coordinator host:7070 [-listen :7071] [-advertise host:7071] [-work-dir dir] [-min-free-mib n] [-http :8081] [-python path] [-log-format text|json] [-log-level debug|info|warn|error]
 //
 // It keeps map output in its work directory and serves it to reducers on
 // -listen; other workers reach it at -advertise. It deletes a job's map
@@ -9,7 +9,9 @@
 // Without -work-dir it uses a new temporary directory and removes it on
 // exit, intermediate files included. With -listen "" it serves nothing: every worker must then share
 // the same -work-dir, and reducers read map output from there. With -http
-// it serves Prometheus metrics at /metrics (§4.8).
+// it serves Prometheus metrics at /metrics (§4.8). With -python, a Python
+// interpreter that has the mapreduce_reloaded package, it also runs Python
+// job files (ADR 0029).
 package main
 
 import (
@@ -37,12 +39,14 @@ import (
 	"github.com/exios66/mapreduce-reloaded/go/internal/memlimit"
 	"github.com/exios66/mapreduce-reloaded/go/internal/rpcguard"
 	"github.com/exios66/mapreduce-reloaded/go/internal/shuffle"
+	"github.com/exios66/mapreduce-reloaded/go/internal/udfhost"
+	"github.com/exios66/mapreduce-reloaded/go/internal/wire"
 	"github.com/exios66/mapreduce-reloaded/go/internal/worker"
 )
 
 type config struct {
-	coordinator, listen, advertise, workDir, http, logFormat, logLevel string
-	minFreeMiB                                                         uint64
+	coordinator, listen, advertise, workDir, http, python, logFormat, logLevel string
+	minFreeMiB                                                                 uint64
 }
 
 // main runs the worker until the coordinator says to exit, or it is
@@ -87,6 +91,7 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.advertise, "advertise", "", "address other workers fetch map output from (default: this host and the -listen port)")
 	fs.StringVar(&c.workDir, "work-dir", "", "directory for map output (default: a temporary directory)")
 	fs.StringVar(&c.http, "http", "", "address to serve /metrics on (default: none)")
+	fs.StringVar(&c.python, "python", "", "Python interpreter with the mapreduce_reloaded package, to run Python job files with (default: run none)")
 	fs.Uint64Var(&c.minFreeMiB, "min-free-mib", 1024, "take no task while the -work-dir file system has less than this free, in MiB")
 	fs.StringVar(&c.logFormat, "log-format", "text", "log format: text or json")
 	fs.StringVar(&c.logLevel, "log-level", "info", "lowest level to log: debug, info, warn or error")
@@ -128,8 +133,15 @@ func limitHeap(limit int64) {
 // can still fail. Background shuffle and metrics server errors are not
 // returned.
 func run(ctx context.Context, c config, listening func(info *pb.WorkerInfo, metrics net.Addr)) (err error) {
+	hosts := udfhost.Hosts{}
+	if c.python != "" {
+		hosts[wire.LanguagePython] = udfhost.Command(wire.LanguagePython, c.python)
+		if err := udfhost.Check(hosts[wire.LanguagePython]); err != nil {
+			return fmt.Errorf("-python cannot run job files: %w", err)
+		}
+	}
 	host, _ := os.Hostname() // only a hint for locality scheduling (§3.4)
-	info := &pb.WorkerInfo{Host: host, Slots: 1, Capabilities: worker.Capabilities()}
+	info := &pb.WorkerInfo{Host: host, Slots: 1, Capabilities: worker.Capabilities(hosts)}
 	if c.workDir == "" {
 		var release func() error
 		if c.workDir, release, err = tempWorkDir(""); err != nil {
@@ -158,6 +170,7 @@ func run(ctx context.Context, c config, listening func(info *pb.WorkerInfo, metr
 	}
 	defer func() { _ = conn.Close() }()
 	w := worker.New(pb.NewCoordinatorServiceClient(conn), c.workDir, info)
+	w.Hosts = hosts
 	w.MinFreeDisk = c.minFreeMiB << 20
 	var metricsAddr net.Addr
 	if c.http != "" {

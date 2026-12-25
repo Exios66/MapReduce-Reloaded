@@ -331,7 +331,7 @@ func (s *Server) SubmitJob(ctx context.Context, req *pb.SubmitJobRequest) (*pb.S
 		m.NumReduceTasks = split.DefaultR(s.workers.Len())
 		s.mu.Unlock()
 	}
-	spec, err := wire.JobSpec(m)
+	spec, err := wire.JobSpec(m, nil)
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}

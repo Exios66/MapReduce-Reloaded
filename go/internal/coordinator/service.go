@@ -1,6 +1,7 @@
 package coordinator
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	"github.com/exios66/mapreduce-reloaded/go/internal/storage"
+	"github.com/exios66/mapreduce-reloaded/go/internal/wire"
 )
 
 // CancelJob stops the running job (ADR 0028). The cancel is logged before
@@ -79,9 +81,9 @@ func missing(c *pb.WorkerCapabilities, job *pb.JobSpec) string {
 	if c == nil {
 		return ""
 	}
-	// Go is the only language job files have (ADR 0015).
-	if job.GetProgramSource() != "" && !slices.Contains(c.GetJobFileLanguages(), "go") {
-		return "go job files"
+	language := cmp.Or(job.GetProgramLanguage(), wire.LanguageGo)
+	if job.GetProgramSource() != "" && !slices.Contains(c.GetJobFileLanguages(), language) {
+		return language + " job files"
 	}
 	if job.GetProgramSource() == "" && !slices.Contains(c.GetPrograms(), job.GetProgram()) {
 		return fmt.Sprintf("program %q", job.GetProgram())
