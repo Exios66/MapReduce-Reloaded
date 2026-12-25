@@ -20,9 +20,11 @@ compares each job's part files with those `mr run -local` writes.
 | Workers | two Go, two Python, or one of each |
 | Programs | `wordcount`, `invertedindex`, `distsort` |
 | Code | built into the workers, a Go job file, a Python job file ([ADR 0029](design/0029-job-files-in-both-languages.md)) |
-| Shuffle and codec | from the workers with zstd; through shared storage uncompressed ([ADR 0026](design/0026-durable-shuffle.md)) |
+| Shuffle and codec, built-in code | from the workers with zstd; through shared storage uncompressed ([ADR 0026](design/0026-durable-shuffle.md)) |
+| Shuffle and codec, job files | from the workers uncompressed |
 
-Every combination passes, for all three programs:
+Every combination below passes, for all three programs and with the shuffles
+and codecs above:
 
 | Coordinator | Code | Go workers | Python workers | Both |
 | --- | --- | --- | --- | --- |
@@ -63,12 +65,19 @@ one only tasks it can run ([ADR 0027](design/0027-python-worker.md)). If no
 registered worker can run a job, the job waits, and the coordinator logs what
 is missing.
 
+Update the coordinator before you submit Python job files, and let them finish
+before you go back to an older one: a coordinator from before
+[ADR 0029](design/0029-job-files-in-both-languages.md) takes them for Go.
+
 A worker runs the other language's job files in a process beside it, one for
 each task attempt, and exchanges batches of records with it.
 
 The Python coordinator refuses `s3://` jobs when they are submitted.
 
 ## Run a mixed cluster
+
+First run `make mr data` in the repository root, which builds `bin/mr` and
+creates the output directory.
 
 On localhost, from `python/`, with a Go coordinator already on port 7070:
 

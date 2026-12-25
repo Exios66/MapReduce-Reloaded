@@ -244,6 +244,48 @@ def test_an_input_error_ends_the_call():
             list(host.call(udfhost.MAP, broken()))
 
 
+def test_progress_is_of_what_was_mapped(tmp_path):
+    """The host reads its input in batches, so progress waits until the job's
+    functions have gone through a batch, not until the worker has read it."""
+    (tmp_path / "in.txt").write_text("poison\n")
+    spec = JobSpec(udfhost.program(job(), HOST), ("in",), "out", 1, params={"mark": "!"})
+    args = spec, TaskID("map", 0), Split(str(tmp_path / "in.txt"), 0, 7), str(tmp_path)
+    got = []
+    with pytest.raises(task.CrashError):
+        task.run_map(*args, progress=got.append)
+    assert got == []
+    task.run_map(*args, progress=got.append, skip=[0])
+    assert got[-1] == 1.0
+
+
+@pytest.mark.parametrize("kind", ["map", "reduce"])
+def test_a_cancel_while_the_host_exits_commits_nothing(tmp_path, kind):
+    """A host may take a while to exit once the functions are done."""
+    (tmp_path / "in.txt").write_text("a\n")
+    done, out, work = tmp_path / "done", tmp_path / "out", tmp_path / "work"
+    work.mkdir()
+    task.setup(str(out))
+    command = ["sh", "-c", '"$@"; touch "$0"; exec sleep 20', str(done), *HOST]
+    spec = JobSpec(udfhost.program(job(), command), ("in",), str(out), 1, params={"mark": "!"})
+    scope = Scope()
+
+    def cancel():
+        for _ in range(2000):
+            if done.exists():
+                break
+            time.sleep(0.005)
+        scope.cancel()
+
+    threading.Thread(target=cancel).start()
+    with pytest.raises(Cancelled):
+        if kind == "map":
+            split = Split(str(tmp_path / "in.txt"), 0, 2)
+            task.run_map(spec, TaskID("map", 0), split, str(work), scope=scope)
+        else:
+            task.run_reduce(spec, TaskID("reduce", 0), [[(b"a", b"1")]], scope=scope)
+    assert os.listdir(work) == [] and os.listdir(out) == [task.TEMP_DIR]
+
+
 def test_a_cancel_ends_user_code():
     source = JOB.replace('ctx.count("lines")', "import time; time.sleep(60)")
     scope, began = Scope(), time.monotonic()

@@ -110,10 +110,10 @@ def run_map(
     writes them to the job's TEMP_DIR instead, named by stored_map_output,
     where they outlive this machine (ADR 0026); only the sort's spills then go
     to dir. It skips the split's records numbered in skip (§4.6), and calls
-    progress after each record with the fraction of the split read, if the
-    input format can tell. Returns the size of each file and the attempt's
-    counters. Raises CrashError if user code raises on a record, and Cancelled
-    once scope is cancelled."""
+    progress after each record, or batch of them if a host maps them, with the
+    fraction of the split read, if the input format can tell. Returns the size
+    of each file and the attempt's counters. Raises CrashError if user code
+    raises on a record, and Cancelled once scope is cancelled."""
     scope = scope or Scope()
     p, codec = spec.program, kv.parse_codec(spec.intermediate_codec)
     names = []  # (written as, committed as) of each partition
@@ -148,20 +148,22 @@ def run_map(
                 yield p.partitioner(pair[0], spec.r), pair
 
         def records() -> Iterator[Pair]:
-            """Yields the split's records, and calls progress once each is
-            done with."""
+            """Yields the split's records."""
             read = input_format(spec.input_format).read
             for record in read(split, lambda pos: at.__setitem__(0, pos)):
                 scope.check()
                 a.ctx.count(MAP_INPUT_RECORDS)
                 yield record
-                if progress is not None and at[0] and size:
-                    # The last line may end past the split.
-                    progress(min((at[0] - split.start) / size, 1.0))
+
+        def processed() -> None:
+            """Calls progress, once every record read has been mapped."""
+            if progress is not None and at[0] and size:
+                # The last line may end past the split.
+                progress(min((at[0] - split.start) / size, 1.0))
 
         if host is not None:
             with _hosted_crash():
-                for part, k, v in host.call(udfhost.MAP, records(), a.skipped):
+                for part, k, v in host.call(udfhost.MAP, records(), a.skipped, processed):
                     a.ctx.count(MAP_OUTPUT_RECORDS)
                     sorters[part].add(k, v)
         else:
@@ -169,6 +171,7 @@ def run_map(
                 for part, pair in a.call(n, mapped, key, value):
                     a.ctx.count(MAP_OUTPUT_RECORDS)
                     sorters[part].add(*pair)
+                processed()
 
         sizes = []
         for (tmp, _), sorter in zip(names, sorters, strict=True):
@@ -178,6 +181,8 @@ def run_map(
                     w.write(k, v)
             sizes.append(os.path.getsize(tmp))
             a.ctx.count(MAP_OUTPUT_BYTES, sizes[-1])
+        if host is not None:
+            host.close()  # now, as the attempt may be cancelled while it exits
         scope.check()  # a cancel during the last write commits nothing
     return sizes, dict(a.counts)
 
@@ -220,6 +225,7 @@ def run_reduce(
             with _hosted_crash():
                 for _, k, v in host.call(udfhost.REDUCE, iter(source), a.skipped):
                     write(k, v)
+            host.close()  # now, as the attempt may be cancelled while it exits
         else:
             for n, (key, values) in enumerate(groups(source)):
                 scope.check()

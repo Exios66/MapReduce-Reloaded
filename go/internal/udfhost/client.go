@@ -215,13 +215,19 @@ func (h *Host) exchange(req *pb.UdfRequest) (*pb.UdfReply, error) {
 	return reply, nil
 }
 
+// Processed is input that wants to know when the job's function has gone
+// through all the records read from it so far. Call reads many at a time, so
+// that is later than they are read.
+type Processed interface{ Processed() }
+
 // Call runs one of the job's functions over in: the map function on each
 // record, or the combiner or the reduce function on each group of records
 // with the same key, which must be together. Records or groups are numbered
 // from 0, and skip says which to leave out; it is asked once about each, in
 // order. emit gets what the functions emit, with the partition of map
 // output. It may make another call, which then runs inside this one, and may
-// not keep the slices it is given. After an error the host is of no more use.
+// not keep the slices it is given. If in is Processed it hears of each batch
+// the host is done with. After an error the host is of no more use.
 func (h *Host) Call(fn pb.UdfFunction, in extsort.Records, skip func(n uint64) bool, emit func(partition uint32, key, value []byte) error) (err error) {
 	defer func() { h.failed(err) }()
 	b := batcher{in: in, skip: skip, grouped: fn != Map}
@@ -249,6 +255,9 @@ func (h *Host) Call(fn pb.UdfFunction, in extsort.Records, skip func(n uint64) b
 			if err := emit(p, key, values[i]); err != nil {
 				return err
 			}
+		}
+		if p, ok := in.(Processed); ok && (reply.GetDone() != nil || reply.GetMoreInput() != nil) {
+			p.Processed()
 		}
 		switch reply.GetNext().(type) {
 		case *pb.UdfReply_Done:

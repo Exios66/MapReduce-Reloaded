@@ -93,8 +93,8 @@ func (c *testContext) SideOutput(name string) (io.Writer, error) {
 	return c.side[name], nil
 }
 
-// open starts a host for job in a process of its own.
-func open(t *testing.T, ctx context.Context, tc api.Context, job *pb.JobSpec) (*Host, error) {
+// open starts a host for job in a process of its own, which cmd runs if set.
+func open(t *testing.T, ctx context.Context, tc api.Context, job *pb.JobSpec, cmd ...string) (*Host, error) {
 	t.Helper()
 	t.Setenv("UDFHOST_TEST_HOST", "1")
 	exe, err := os.Executable()
@@ -105,7 +105,7 @@ func open(t *testing.T, ctx context.Context, tc api.Context, job *pb.JobSpec) (*
 		job.Program = "job.go"
 	}
 	job.NumReduceTasks = max(1, job.NumReduceTasks)
-	h, err := Open(ctx, Program(job, []string{exe}), tc)
+	h, err := Open(ctx, Program(job, append(cmd, exe)), tc)
 	if h != nil {
 		t.Cleanup(h.Close)
 	}
@@ -392,15 +392,25 @@ func TestWorkerErrors(t *testing.T) {
 
 func TestCancelEndsUserCode(t *testing.T) {
 	src := strings.Replace(words, "for _, w", "for { }\n\tfor _, w", 1)
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	h, err := open(t, ctx, newTestContext(), &pb.JobSpec{ProgramSource: src})
-	if err == nil {
+	for name, cmd := range map[string][]string{
+		"alone": nil,
+		// A process it started, e.g. by a fork, may hold its pipes open.
+		"with a child": {"sh", "-c", `sleep 20 <&0 & exec "$0"`},
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		h, err := open(t, ctx, newTestContext(), &pb.JobSpec{ProgramSource: src}, cmd...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(200*time.Millisecond, cancel)
+		began := time.Now()
 		emit, _ := collect()
 		err = h.Call(Map, recs("0=a"), none, emit)
-	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("got %v", err)
+		h.Close()
+		if d := time.Since(began); !errors.Is(err, context.Canceled) || d > 10*time.Second {
+			t.Errorf("%s: got %v after %v", name, err, d)
+		}
 	}
 }
 

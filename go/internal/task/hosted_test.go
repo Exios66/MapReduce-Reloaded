@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	"github.com/exios66/mapreduce-reloaded/go/internal/extsort"
@@ -188,6 +189,72 @@ func TestHostedJobFileThatDoesNotLoad(t *testing.T) {
 		var f *udfhost.Failure
 		if !errors.As(err, &f) || !f.Fatal {
 			t.Errorf("got %v", err)
+		}
+	}
+}
+
+// A host reads its input in batches, so progress waits until the job's
+// functions have gone through a batch, not until the worker has read it.
+func TestHostedProgressIsOfWhatWasMapped(t *testing.T) {
+	t.Setenv("TASK_TEST_HOST", "1")
+	exe, _ := os.Executable()
+	path := filepath.Join(t.TempDir(), "in.txt")
+	if err := os.WriteFile(path, []byte("poison\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := api.JobSpec{Program: udfhost.Program(&pb.JobSpec{Program: "x.go", ProgramSource: hostedJob, NumReduceTasks: 1}, []string{exe}), R: 1}
+	var got []float64
+	ctx := WithProgress(context.Background(), func(f float64) { got = append(got, f) })
+	attempt := func(skip ...uint64) error {
+		_, _, err := Map(ctx, spec, api.TaskID{Kind: api.MapTask}, formats.Split{Path: path, End: 7}, t.TempDir(), skip, slog.Default())
+		return err
+	}
+	var crash *CrashError
+	if err := attempt(); !errors.As(err, &crash) || len(got) != 0 {
+		t.Errorf("a map that crashed on its only record: %v, progress %v; want none", err, got)
+	}
+	if err := attempt(0); err != nil || len(got) == 0 || got[len(got)-1] != 1 {
+		t.Errorf("a whole split: %v, progress %v; want 1 last", err, got)
+	}
+}
+
+// A host may take a while to exit once the functions are done. An attempt
+// cancelled in that time commits nothing.
+func TestCancelWhileTheHostExits(t *testing.T) {
+	t.Setenv("TASK_TEST_HOST", "1")
+	exe, _ := os.Executable()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "in.txt")
+	if err := os.WriteFile(path, []byte("a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []api.TaskKind{api.MapTask, api.ReduceTask} {
+		done, out := filepath.Join(dir, fmt.Sprint("done-", kind)), filepath.Join(dir, fmt.Sprint("out-", kind))
+		cmd := []string{"sh", "-c", `"$0"; touch "$1"; exec sleep 20`, exe, done}
+		spec := api.JobSpec{Program: udfhost.Program(&pb.JobSpec{Program: "x.go", ProgramSource: hostedJob, NumReduceTasks: 1}, cmd), Output: out, R: 1}
+		if err := Setup(context.Background(), out); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			defer cancel()
+			for range 2000 {
+				if _, err := os.Stat(done); err == nil {
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}()
+		var err error
+		if id := (api.TaskID{Kind: kind}); kind == api.MapTask {
+			_, _, err = Map(ctx, spec, id, formats.Split{Path: path, End: 2}, out, nil, slog.Default())
+		} else {
+			_, err = Reduce(ctx, spec, id, []extsort.Records{}, nil, slog.Default())
+		}
+		cancel()
+		files, _ := filepath.Glob(filepath.Join(out, "[^_]*"))
+		if !errors.Is(err, context.Canceled) || len(files) > 0 {
+			t.Errorf("%v: got %v, and committed %v", kind, err, files)
 		}
 	}
 }

@@ -226,6 +226,7 @@ class Host:
         function: int,
         records: Iterable[Pair],
         skip: Callable[[int], bool] = lambda n: False,
+        processed: Callable[[], object] = lambda: None,
     ) -> Iterator[tuple[int, bytes, bytes]]:
         """Runs one of the job's functions over records: the map function on
         each, or the combiner or the reduce function on each group with the
@@ -233,8 +234,10 @@ class Host:
         0, and skip says which to leave out; it is asked once about each, in
         order. Yields the partition of map output (0 for the others), the key
         and the value of each pair the functions emit. Another call may be
-        made between two of them, and then runs inside this one. After an
-        error the host is of no more use."""
+        made between two of them, and then runs inside this one. Records are
+        read many at a time, and processed is called whenever the function has
+        gone through all those read so far. After an error the host is of no
+        more use."""
         self._unfinished += 1
         batches = _batches(iter(records), skip, grouped=function != MAP)
         req = udf_pb2.UdfRequest(call=udf_pb2.UdfCall(function=function))
@@ -251,6 +254,8 @@ class Host:
             else:
                 parts = [0] * len(reply.keys)
             yield from zip(parts, reply.keys, reply.values, strict=True)
+            if reply.HasField("done") or reply.HasField("more_input"):
+                processed()
             if reply.HasField("done"):
                 self._unfinished -= 1
                 return
