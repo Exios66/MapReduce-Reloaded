@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -334,10 +335,13 @@ func TestFailures(t *testing.T) {
 	if !errors.As(err, &f) || !f.Fatal || f.Error() != "job.go: job file: it has no Map" {
 		t.Errorf("a bad job file: %v", err)
 	}
-	h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: strings.Replace(words, "Emit(key,", "Emit([]byte(\"z\"),", 1), UseCombiner: true})
-	emit, _ := collect()
-	if err := h.Call(Combine, recs("a=1"), none, emit); err == nil || !strings.Contains(err.Error(), `combiner emitted key "z" while combining "a"`) {
-		t.Errorf("a combiner that changes the key: %v", err)
+	for _, key := range []string{"a", ""} {
+		h := mustOpen(t, newTestContext(), &pb.JobSpec{ProgramSource: strings.Replace(words, "Emit(key,", "Emit([]byte(\"z\"),", 1), UseCombiner: true})
+		emit, _ := collect()
+		err := h.Call(Combine, recs(key+"=1"), none, emit)
+		if want := fmt.Sprintf("combiner emitted key \"z\" while combining %q", key); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("a combiner that changes the key: %v", err)
+		}
 	}
 }
 

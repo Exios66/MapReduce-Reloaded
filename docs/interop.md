@@ -3,8 +3,11 @@
 The coordinator and the worker each exist in Go and in Python, written from
 the same contract ([ADR 0001](design/0001-languages-and-shared-contract.md)):
 the messages in `proto/mapreduce/v1`, the [file format](file-format.md) and
-the partition hash. Any mix of them runs a job, written in either language, and the output is the
-same bytes as local mode's. `make py-e2e` checks that, and CI's `go` job runs it.
+the partition hash. Any mix of them runs a job, and the output is
+the same bytes as local mode's. The job may be a file in either language, if a
+worker can run it: each runs its own language's files, and the other's when it
+is [started with the flag for it](#what-each-side-can-run). `make py-e2e` checks
+that, and CI's `go` job runs it.
 
 ## What is checked
 

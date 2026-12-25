@@ -8,8 +8,9 @@ sandboxed: it can do whatever the worker's user can (ADR 0018).
 
 import hashlib
 import sys
+import threading
 import types
-from functools import lru_cache
+from collections import OrderedDict
 
 from mapreduce_reloaded.api import Mapper, Program, Reducer
 
@@ -17,29 +18,50 @@ from mapreduce_reloaded.api import Mapper, Program, Reducer
 MAX_SIZE = 1 << 20
 
 
-# Sized as Go's cache, so that a long-lived worker running many different job
-# files does not grow without limit.
-@lru_cache(maxsize=16)
+# How many job files stay loaded, as in Go's cache, so that a long-lived worker
+# running many different ones does not grow without limit.
+CACHED = 16
+
+# The programs loaded, by module name, the most recently used last.
+_loaded: OrderedDict[str, Program] = OrderedDict()
+_lock = threading.Lock()
+
+
 def load(source: str) -> Program:
     """Runs source as a module and returns its program, reusing the module
-    while it is among the 16 most recently used. Raises ValueError if it is
-    too big, raises anything, or defines no valid program."""
+    while it is among the CACHED most recently used. Raises ValueError if it
+    is too big, raises anything, or defines no valid program."""
     data = source.encode(errors="surrogatepass")
     if len(data) > MAX_SIZE:
         raise ValueError(f"job file: it is {len(data)} bytes; the limit is 1 MiB")
+    name = f"mapreduce_job_{hashlib.sha256(data).hexdigest()}"
+    with _lock:
+        if name in _loaded:
+            _loaded.move_to_end(name)
+            return _loaded[name]
+    program = _run(source, name)
+    with _lock:
+        _loaded[name] = program
+        _loaded.move_to_end(name)
+        while len(_loaded) > CACHED:
+            # A task that still runs it keeps its functions and their globals.
+            sys.modules.pop(_loaded.popitem(last=False)[0], None)
+    return program
+
+
+def _run(source: str, name: str) -> Program:
     # Under its own name in sys.modules, where dataclasses and pickle look.
-    module = types.ModuleType(f"mapreduce_job_{hashlib.sha256(data).hexdigest()[:16]}")
-    sys.modules[module.__name__] = module
+    module = types.ModuleType(name)
+    sys.modules[name] = module
     try:
         exec(compile(source, "job.py", "exec"), module.__dict__)
-        program = _program(module)
+        return _program(module)
     except BaseException as e:  # it may raise anything, even SystemExit
-        del sys.modules[module.__name__]
+        sys.modules.pop(name, None)
         if isinstance(e, KeyboardInterrupt):
             raise
         why = str(e) if isinstance(e, _NoProgram) else f"{type(e).__name__}: {e}"
         raise ValueError(f"job file: {why}") from e
-    return program
 
 
 class _NoProgram(ValueError):

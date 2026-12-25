@@ -1,5 +1,7 @@
 """Loading Python job files (ADR 0029)."""
 
+import sys
+
 import pytest
 
 from mapreduce_reloaded import jobfile
@@ -25,6 +27,20 @@ def test_load_returns_the_program_and_caches_it():
     assert isinstance(p, Program) and list(p.mapper(None, b"", b"x")) == [(b"x", b"1")]
     assert jobfile.load(GOOD) is p
     assert jobfile.load(GOOD + "\n") is not p
+
+
+def test_a_job_file_dropped_from_the_cache_leaves_nothing_behind():
+    """A worker lives long and may run any number of job files."""
+
+    def modules():
+        return {name for name in sys.modules if name.startswith("mapreduce_job_")}
+
+    first = jobfile.load(GOOD + "# the first\n")
+    for i in range(3 * jobfile.CACHED):
+        jobfile.load(GOOD + f"# {i}\n")
+    assert len(modules()) == jobfile.CACHED
+    assert list(first.mapper(None, b"", b"x")) == [(b"x", b"1")], "a task may still run it"
+    assert jobfile.load(GOOD + "# the first\n") is not first
 
 
 def test_a_job_file_may_use_what_looks_itself_up_by_module():
