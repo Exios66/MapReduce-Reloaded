@@ -233,7 +233,7 @@ without bound ([ADR 0017](docs/design/0017-disk-and-memory-bounds.md)):
 | Map output of a killed worker | Without `-work-dir`, each worker locks its temporary directory while it runs; a starting worker deletes the directories whose lock it can take, those of dead workers |
 | Experiment results and inputs | `bench/experiments.sh` keeps a rerun's earlier results in `bench/results/previous/` (last three per experiment) and deletes interrupted runs' outputs and inputs of other sizes from the volume; results kept for good are in `bench/evaluation/` |
 | Worker disk | Under `-min-free-mib` free (default 1024), a worker takes no task until there is space; the margin must hold one task's output |
-| Jobs in the coordinator's memory | The `-keep-jobs` most recent ended jobs (default 100) |
+| Jobs in the coordinator's memory | The `-keep-jobs` most recent ended jobs (default 100), and the newest job |
 | Job-file programs | An LRU of 16 per process |
 | Container logs | 10 MB × 3 files per container |
 | Prometheus samples | 512 MB |
@@ -387,7 +387,8 @@ size. M is the number of splits.
 If `Config.Locate` is set, it labels each split with the hosts or zones
 that hold it. The shipped binaries do not set it.
 
-`SubmitJob` rejects a second job while one runs. It checks that the output
+`SubmitJob` rejects a job whose output directory a running job writes to; other
+jobs run beside it ([ADR 0030](docs/design/0030-job-service.md)). It checks that the output
 directory holds no `part-r-*` files, and `task.Setup` creates
 `<output>/_temporary`. It appends a `JobSubmitted` record to the log, with
 the splits, and only then calls `submit`. That builds the `TaskTable`:
@@ -446,8 +447,8 @@ is sorted already, so the reducer merges rather than sorts again.
 reducer returns, `commit` closes the file and renames it to
 `<output>/part-r-<r>`. The worker then calls `ReportTask`. The first
 reduce completion is accepted. When `TaskTable.Done` is true, `Server.end`
-calls `job.cleanup`, which removes `_temporary` under the lock, and clears
-the active job. `GetJobStatus` then reports `JOB_STATE_SUCCEEDED` with the
+calls `job.cleanup`, which removes `_temporary` under the lock, and drops the
+job from those that run. `GetJobStatus` then reports `JOB_STATE_SUCCEEDED` with the
 summed counters. With `mr submit -wait`, the client polls `GetJobStatus` until then.
 
 ## Diagrams

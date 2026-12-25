@@ -19,32 +19,36 @@ reaches the workers is [ADR 0029](0029-job-files-in-both-languages.md).
    job that no worker has time for is `PENDING`, until its first task starts.
 2. **A free worker goes to the job with the highest priority** that has a task
    the worker can run (`mr submit -priority N`, default 0). **Among equals it
-   goes to the one with the fewest attempts running**, then to the oldest.
-   That is a fair share of the workers, without weights to set.
+   goes to the one with the fewest attempts running**, then to the one that
+   has waited longest since it was given a worker. That is a fair share of the
+   workers, without weights to set, and with more jobs than workers the jobs
+   take turns.
 3. **Running tasks are never stopped for another job.** A new job waits at
    most for the tasks that run now, which are short (§3.5).
-4. **Backup attempts start only once no job has a task left to start** (§3.6),
-   and LATE's cap on them counts all jobs together.
+4. **Backup attempts start only once no job has a task left to start** (§3.6).
+   LATE's cap on them is for each job.
 5. **Two running jobs may not have the same output directory.** The second is
    refused with `AlreadyExists`.
 6. **The write-ahead log says which rules it was written under**, as before
    ([ADR 0007](0007-write-ahead-log.md)). Assignments are logged, so a restart
-   repeats them and does not choose again. Either coordinator resumes the
-   other's jobs.
+   repeats them and does not choose again. The log also holds the
+   `-max-task-failures` a job was submitted under, which the job keeps:
+   otherwise a restart with a higher limit would revive a failed job, whose
+   output another may have taken. Either coordinator resumes the other's jobs.
 
 **The API**
 
 1. **`coordinator -api` serves it beside the status page**, under
    `/api/v1/jobs`. [`proto/openapi.json`](../../proto/openapi.json) describes
-   it, and tests of both coordinators compare their routes with it, and its
-   schemas with the messages. The bodies are the JSON form of the gRPC
+   it. Tests of both coordinators compare their routes with it, and Python's
+   its schemas with the messages. The bodies are the JSON form of the gRPC
    messages, so the two APIs cannot drift apart. `mr` calls the same methods
    over gRPC.
 2. **A worker sends the end of an attempt's log with its report**, at most
    4 KiB of what user code logged. The coordinator keeps up to 256 KiB for a
    job, in memory only: its own log holds decisions, not users' data. `mr
-   logs JOB` and `/api/v1/jobs/JOB/attempts` show it, with each attempt's
-   error.
+   logs JOB` and `/api/v1/jobs/JOB/attempts` show it, with the first 4 KiB of
+   each attempt's error, for the job's last 512 attempts.
 3. **It is off by default, because it has no authentication**, as gRPC has
    none ([ADR 0018](0018-trust-model.md)). Compose turns it on and publishes
    it on `127.0.0.1` only.
@@ -67,6 +71,10 @@ reaches the workers is [ADR 0029](0029-job-files-in-both-languages.md).
   one with short ones.
 - After a restart, `mr logs` shows only what the coordinator has heard since.
 - A coordinator of the version before cannot read a log with two running jobs.
+- Cleaning up an ended job's output waits for the storage under the
+  coordinator's lock, for at most 10 s, and the other jobs wait with it.
+- Forgetting an ended job rewrites the log ([ADR 0007](0007-write-ahead-log.md)),
+  which holds the lock for longer while a job of very many tasks runs.
 
 ## Alternatives rejected
 

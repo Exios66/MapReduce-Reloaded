@@ -35,7 +35,8 @@ type AttemptRange struct {
 }
 
 // maxLog is how much of an attempt's log the coordinator keeps, in bytes,
-// and maxJobLogs how much for a whole job: the oldest go first.
+// and of its error, and maxJobLogs how much log for a whole job: the oldest
+// go first. So every attempt it keeps fits in one gRPC reply.
 const (
 	maxLog     = 4 << 10
 	maxJobLogs = 256 << 10
@@ -88,7 +89,9 @@ func (j *job) attemptReported(t Task, attempt uint32, worker, err, log string) {
 		return
 	}
 	a := &j.attempts[i]
-	log = strings.ToValidUTF8(log[max(0, len(log)-maxLog):], "") // the cut may split a character
+	// Either cut may split a character.
+	err = strings.ToValidUTF8(err[:min(len(err), maxLog)], "")
+	log = strings.ToValidUTF8(log[max(0, len(log)-maxLog):], "")
 	j.logBytes += len(log) - len(a.Log)
 	a.Error, a.Log = err, log
 	for k := 0; j.logBytes > maxJobLogs; k++ {

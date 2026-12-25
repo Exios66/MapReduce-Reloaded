@@ -42,3 +42,15 @@ def test_tail_is_bounded(base):
     log.info("é" * 200)
     text = tail.text()
     assert 190 < len(text.encode()) <= 200 and text.endswith("é\n")
+
+
+def test_tail_survives_a_bad_call(base, monkeypatch):
+    """A logging call that cannot be formatted does not raise into the user's
+    code, as with any other logging handler."""
+    monkeypatch.setattr(logging, "raiseExceptions", False)
+    tail = Tail(200)
+    log = tail.logger(base)
+    log.propagate = False
+    log.info("%d of %d", 1)
+    log.info("still here")
+    assert tail.text().endswith(" INFO still here\n") and tail.text().count("\n") == 1

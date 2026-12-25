@@ -75,7 +75,8 @@ func (t *Tail) add(at time.Time, level slog.Level, line string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.b = at.UTC().AppendFormat(t.b, "2006-01-02T15:04:05.000Z ")
-	t.b = append(t.b, level.String()+" "+line+"\n"...)
+	// A report with other bytes could not be sent.
+	t.b = append(t.b, strings.ToValidUTF8(level.String()+" "+line+"\n", "\uFFFD")...)
 	if len(t.b) > 2*t.Max { // not on every line
 		t.b = append(t.b[:0], t.b[len(t.b)-t.Max-1:]...) // with the byte before, which String looks at
 	}

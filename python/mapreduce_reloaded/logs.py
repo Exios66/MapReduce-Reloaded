@@ -91,9 +91,14 @@ class Tail(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         """Adds the record's time, level and message, with any traceback."""
+        try:
+            text = self.format(record)
+        except Exception:  # a bad logging call must not fail the user's code
+            self.handleError(record)
+            return
         at = datetime.fromtimestamp(record.created, UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
         level = _LEVELS.get(record.levelname, record.levelname)
-        line = f"{at}Z {level} {self.format(record)}\n".encode(errors="replace")
+        line = f"{at}Z {level} {text}\n".encode(errors="replace")
         with self._guard:
             self._bytes += line
             if len(self._bytes) > 2 * self._size:  # not on every line

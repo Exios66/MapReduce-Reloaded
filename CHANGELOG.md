@@ -20,10 +20,15 @@ cut a release.
   Python workers started with `-mr PATH` run Go ones, in a process beside the
   worker, with the same output, counters and bad-record skipping.
   `examples/wordcount.py` is one, and `mr run -local` takes them too (ADR 0029)
-  (#380).
+  (#381).
+- Deploy: `deploy/compose/python-udf.yaml` runs the four Go workers in an image
+  with Python, so that they run Python job files (#381).
+- Tests: `make py-e2e` runs job files in both languages on every mix of
+  coordinators and workers (`docs/interop.md`) (#381).
 - Coordinators: several jobs run at once. A free worker goes to the job with the
   highest `mr submit -priority N`, and jobs of the same priority share the
-  workers equally (ADR 0030) (#380).
+  workers equally, or take turns if there are more jobs than workers (ADR
+  0030) (#380).
 - Coordinators: with `-api`, a job API over HTTP beside the status page, to
   submit, list, inspect and cancel jobs and read their attempts' errors and
   logs. `proto/openapi.json` describes it. It has no authentication, so it is
@@ -31,12 +36,10 @@ cut a release.
   (ADR 0030, `docs/explainers/27-job-service.md`) (#380).
 - Python client: `mapreduce_reloaded.client.Client` submits a program or a job
   file over that API, waits for it, lists and cancels jobs (#380).
-- Client: `mr logs JOB` prints the error of each task attempt that failed and
-  the last 4 KiB that its code logged (#380).
-- Deploy: `deploy/compose/python-udf.yaml` runs the four Go workers in an image
-  with Python, so that they run Python job files (#380).
-- Tests: `make py-e2e` runs job files in both languages on every mix of
-  coordinators and workers, two jobs at once, and a coordinator replaced by the
+- Client: `mr logs JOB` prints the errors of a job's last 512 task attempts and
+  the last 4 KiB that the code of each logged, as far as the coordinator has
+  heard them since it started (#380).
+- Tests: `make py-e2e` runs two jobs at once, and replaces a coordinator by the
   other language's with two jobs running (`docs/interop.md`) (#380).
 - Python worker: `python -m mapreduce_reloaded.worker` runs map and reduce
   tasks for either coordinator, with the flags, metrics and file layout of the
@@ -544,6 +547,11 @@ cut a release.
 
 ### Fixed
 
+- Coordinators: a job keeps the `-max-task-failures` it was submitted under.
+  Before, a restart with a higher limit ran a failed job again, and one with a
+  lower limit could refuse to start on its own log (#380).
+- Coordinator: while it asks a slow S3 store whether a new job's output is free,
+  it goes on answering workers and other clients (#380).
 - Workers: a task whose error message or counter name is not valid UTF-8, or
   whose message is over 4 MiB, now fails like any other. Before, a Go worker
   registered again for ever, or exited, and the job never ended (#381).

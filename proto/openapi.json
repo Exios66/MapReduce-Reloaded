@@ -57,14 +57,7 @@
             }
           },
           "403": {
-            "description": "The Host header names a public site (ADR 0030).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/WrongHost"
           },
           "409": {
             "description": "Another job writes, or has written, to the output, or the output directory cannot be made.",
@@ -87,24 +80,10 @@
             }
           },
           "415": {
-            "description": "The Content-Type is not application/json.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/NotJSON"
           },
           "503": {
-            "description": "The coordinator's log refuses records; try again.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/LogFailed"
           }
         }
       },
@@ -123,24 +102,10 @@
             }
           },
           "403": {
-            "description": "The Host header names a public site (ADR 0030).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/WrongHost"
           },
           "503": {
-            "description": "The coordinator's log refuses records; try again.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/LogFailed"
           }
         }
       }
@@ -172,34 +137,13 @@
             }
           },
           "403": {
-            "description": "The Host header names a public site (ADR 0030).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/WrongHost"
           },
           "404": {
-            "description": "The coordinator does not know the job, or has forgotten it.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/UnknownJob"
           },
           "503": {
-            "description": "The coordinator's log refuses records; try again.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/LogFailed"
           }
         }
       }
@@ -242,24 +186,10 @@
             }
           },
           "403": {
-            "description": "The Host header names a public site (ADR 0030).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/WrongHost"
           },
           "404": {
-            "description": "The coordinator does not know the job, or has forgotten it.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/UnknownJob"
           },
           "409": {
             "description": "The job has succeeded or failed.",
@@ -272,24 +202,10 @@
             }
           },
           "415": {
-            "description": "The Content-Type is not application/json.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/NotJSON"
           },
           "503": {
-            "description": "The coordinator's log refuses records; try again.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/LogFailed"
           }
         }
       }
@@ -322,40 +238,61 @@
             }
           },
           "403": {
-            "description": "The Host header names a public site (ADR 0030).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/WrongHost"
           },
           "404": {
-            "description": "The coordinator does not know the job, or has forgotten it.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/UnknownJob"
           },
           "503": {
-            "description": "The coordinator's log refuses records; try again.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/LogFailed"
           }
         }
       }
     }
   },
   "components": {
+    "responses": {
+      "WrongHost": {
+        "description": "The Host header names a public site (ADR 0030).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotJSON": {
+        "description": "The Content-Type is not application/json.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "LogFailed": {
+        "description": "The coordinator's log refuses records; try again.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "UnknownJob": {
+        "description": "The coordinator does not know the job, or has forgotten it.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
     "schemas": {
       "JobSpec": {
         "type": "object",

@@ -46,4 +46,9 @@ func TestTail(t *testing.T) {
 	if got := tail.String(); len(got) == 0 || len(got) > 200 || !strings.HasSuffix(got, "é\n") {
 		t.Errorf("tail of one long line: %d bytes, %q", len(got), got)
 	}
+	// Bytes that are not text would make the report unsendable.
+	log.Info("caf\xe9 au lait")
+	if got := tail.String(); !strings.HasSuffix(got, "INFO caf\uFFFD au lait\n") {
+		t.Errorf("tail of invalid UTF-8 %q", got)
+	}
 }

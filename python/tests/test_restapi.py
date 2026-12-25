@@ -4,6 +4,7 @@ go/internal/restapi/restapi_test.go, and for the client that calls it."""
 import http.client
 import json
 import socket
+import threading
 from pathlib import Path
 
 import grpc
@@ -381,6 +382,51 @@ def test_client_with_another_server(serve):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+@pytest.fixture
+def answer():
+    """Returns a function that serves one reply, given as bytes, and returns
+    its server's URL."""
+    socks, threads = [], []
+
+    def start(reply):
+        def run():
+            conn, _ = sock.accept()
+            with conn:
+                conn.recv(1 << 16)
+                conn.sendall(reply)
+
+        sock = socket.create_server(("127.0.0.1", 0))
+        socks.append(sock)
+        threads.append(threading.Thread(target=run))
+        threads[-1].start()
+        return f"http://127.0.0.1:{sock.getsockname()[1]}"
+
+    yield start
+    for t in threads:
+        t.join(10)
+    for s in socks:
+        s.close()
+
+
+@pytest.mark.parametrize("body", [b"<html>", b"\xff", b'{"no": "job_id"'])
+def test_client_with_a_reply_that_is_not_json(answer, body):
+    """Neither is a page that some other server sends with status 200."""
+    url = answer(b"HTTP/1.0 200 OK\r\n\r\n" + body)
+    with pytest.raises(ApiError, match="is this a coordinator's API") as e:
+        Client(url).status("job-1")
+    assert (e.value.code, e.value.status) == ("UNKNOWN", 200)
+
+
+@pytest.mark.parametrize(
+    "reply", [b"HTTP/1.0 200 OK\r\nContent-Length: 9\r\n\r\n{}", b"nonsense\r\n\r\n"]
+)
+def test_client_with_a_reply_cut_short(answer, reply):
+    """A coordinator that dies as it replies is one that cannot be reached, so
+    that wait goes on."""
+    with pytest.raises(OSError):
+        Client(answer(reply)).status("job-1")
 
 
 def test_rpc_errors_have_a_status():

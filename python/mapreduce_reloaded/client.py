@@ -11,6 +11,7 @@ Results are the messages of proto/mapreduce/v1. The coordinator serves the
 API when it is started with -api.
 """
 
+import http.client
 import json
 import os
 import time
@@ -32,6 +33,8 @@ _StrPath = str | os.PathLike[str]
 
 # How a job file's language follows from its name.
 _LANGUAGES = {".go": GO, ".py": PYTHON}
+
+_NOT_THE_API = "{}: is this a coordinator's API?"
 
 
 class ApiError(Exception):
@@ -151,8 +154,12 @@ class Client:
         except urllib.error.HTTPError as e:
             with e:
                 raise _error(e) from None
-        # A field of a newer coordinator is not an error.
-        return json_format.Parse(text, reply, ignore_unknown_fields=True)
+        except http.client.HTTPException as e:  # the coordinator died as it replied
+            raise ConnectionError(f"reading the coordinator's reply: {e!r}") from e
+        try:  # a field of a newer coordinator is not an error
+            return json_format.Parse(text, reply, ignore_unknown_fields=True)
+        except (json_format.ParseError, ValueError) as e:
+            raise ApiError(200, "UNKNOWN", _NOT_THE_API.format("HTTP 200")) from e
 
 
 def _error(e: urllib.error.HTTPError) -> ApiError:
@@ -161,9 +168,7 @@ def _error(e: urllib.error.HTTPError) -> ApiError:
         error = json.loads(e.read())["error"]
         return ApiError(e.code, error["code"], error["message"])
     except (ValueError, KeyError, TypeError, OSError):
-        return ApiError(
-            e.code, "UNKNOWN", f"HTTP {e.code} {e.reason}: is this a coordinator's API?"
-        )
+        return ApiError(e.code, "UNKNOWN", _NOT_THE_API.format(f"HTTP {e.code} {e.reason}"))
 
 
 def _path(job: str) -> str:

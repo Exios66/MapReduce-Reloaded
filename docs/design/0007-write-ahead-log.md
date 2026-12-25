@@ -49,10 +49,10 @@ append takes milliseconds, and something has to order the appends.
    file and renamed over the old one, so a crash leaves one or the other;
    `wal.Open` deletes a temporary file a crash left behind. Every
    `Restarted` record is kept, since worker IDs are numbered by them, and a
-   `WorkerLost` record is kept with the job submitted before it, the only
-   one it can have applied to. Job IDs are numbered from the highest ID
-   replayed, not from a count of jobs, so a compacted log never leads to a
-   reused ID. A failed compaction is logged; if it failed after the
+   `WorkerLost` record is kept if any job submitted before it is, as it can
+   have applied to that job. Job IDs are numbered from the highest ID
+   replayed, not from a count of jobs, and the newest job is never forgotten,
+   so a compacted log never leads to a reused ID. A failed compaction is logged; if it failed after the
    rename, the log refuses appends, as in 3.
 
 ## Alternatives rejected

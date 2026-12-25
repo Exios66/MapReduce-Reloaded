@@ -72,13 +72,14 @@ type Config struct {
 	// tasks is appended to it before any reply depends on it (§3.3).
 	Log Log
 	// KeepJobs is how many ended jobs stay in memory for GetJobStatus and
-	// the status page; older ones are forgotten, oldest first. Zero means
-	// all of them.
+	// the status page; older ones are forgotten, oldest first, but never the
+	// newest job, whose number the next one follows. Zero means all of them.
 	KeepJobs int
 	// MaxTaskFailures fails the job once one task has failed this many
 	// times, with the last error (#176). Attempts that could not fetch lost
 	// map output do not count, but for a map task each loss of its output
-	// from shared storage does (ADR 0026). Zero means no limit.
+	// from shared storage does (ADR 0026). Zero means no limit. A job keeps
+	// the limit it was submitted under, also if the coordinator restarts.
 	MaxTaskFailures int
 	// Now, if set, replaces time.Now as the coordinator's clock, for tests
 	// of a clock that is set back.
@@ -138,8 +139,9 @@ type Log interface {
 // Server implements CoordinatorService. The jobs it runs share the workers
 // (see RequestTask).
 //
-// All state is guarded by mu (ADR 0006). Nothing slow runs under it:
-// SubmitJob plans the input splits and checks the output before locking.
+// All state is guarded by mu (ADR 0006). SubmitJob plans the input splits and
+// checks the output without it, so that slow storage does not hold up other
+// jobs. Only cleaning up an ended job's output waits under it (see cleanup).
 type Server struct {
 	pb.UnimplementedCoordinatorServiceServer
 	cfg Config
@@ -147,13 +149,15 @@ type Server struct {
 	mu          sync.Mutex
 	workers     *Registry
 	jobs        map[string]*job
-	order       []*job       // every job kept, in the order submitted
-	seq         int          // jobs submitted, for the next ID; never reused
-	running     []*job       // the jobs that have not ended, in the order submitted
-	ended       []*job       // the ended jobs kept, in the order they ended
-	replaying   bool         // Recover is reading the log
-	replayEnded []*job       // jobs whose end Recover replayed, to clean up after
-	lost        []LostWorker // since this process started, for Status
+	order       []*job          // every job kept, in the order submitted
+	seq         int             // jobs submitted, for the next ID; never reused
+	running     []*job          // the jobs that have not ended, in the order submitted
+	submitting  map[string]bool // the outputs, as outputKey, of jobs being submitted
+	turns       int             // tasks given out, for job.turn
+	ended       []*job          // the ended jobs kept, in the order they ended
+	replaying   bool            // Recover is reading the log
+	replayEnded []*job          // jobs whose end Recover replayed, to clean up after
+	lost        []LostWorker    // since this process started, for Status
 	stopping    bool
 	logErr      error     // why the log refused a record, if it has
 	logPath     string    // where Recover opened the log, to reopen it
@@ -179,6 +183,8 @@ type job struct {
 	output   string                    // where it writes, as outputKey
 	attempts []AttemptRange            // of the job, attempted in order by the coordinator's clock
 	logBytes int                       // of the attempts' logs
+	turn     int                       // Server.turns when it was last given a worker
+	limit    int                       // on a task's failures, as Config.MaxTaskFailures
 
 	submitted, finished time.Time // finished is zero while the job runs
 }
@@ -187,7 +193,7 @@ type job struct {
 // cfg.IDPrefix is used as supplied for worker and job IDs; numbering
 // starts at 1.
 func NewServer(cfg Config) *Server {
-	return &Server{cfg: cfg, workers: NewRegistry(cfg.IDPrefix + "w"), jobs: map[string]*job{}}
+	return &Server{cfg: cfg, workers: NewRegistry(cfg.IDPrefix + "w"), jobs: map[string]*job{}, submitting: map[string]bool{}}
 }
 
 // Shutdown makes every worker's next RequestTask tell it to exit.
@@ -367,21 +373,34 @@ func (s *Server) SubmitJob(ctx context.Context, req *pb.SubmitJobRequest) (*pb.S
 		}
 	}
 
+	key := outputKey(m.GetOutput())
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if j := s.writer(key); j != nil {
+		return nil, status.Errorf(codes.AlreadyExists, "job %s is still writing to %s", j.id, m.GetOutput())
+	}
+	if s.submitting[key] {
+		return nil, status.Errorf(codes.AlreadyExists, "another job is being submitted that writes to %s", m.GetOutput())
+	}
+	s.submitting[key] = true
+	defer delete(s.submitting, key)
+	s.mu.Unlock() // the storage may be slow
+	taken := mrtask.CheckOutput(ctx, spec.Output)
+	if taken == nil {
+		err = mrtask.Setup(ctx, spec.Output)
+	}
+	s.mu.Lock()
+	if taken != nil {
+		return nil, status.Error(codes.AlreadyExists, taken.Error())
+	}
+	if err != nil {
+		return nil, status.Error(codes.FailedPrecondition, err.Error())
+	}
 	if err := s.failed(); err != nil {
 		return nil, err
 	}
-	if j := s.writer(outputKey(m.GetOutput())); j != nil {
-		return nil, status.Errorf(codes.AlreadyExists, "job %s is still writing to %s", j.id, m.GetOutput())
-	}
-	if err := mrtask.CheckOutput(ctx, spec.Output); err != nil { // under the lock, so no job finishes in between
-		return nil, status.Error(codes.AlreadyExists, err.Error())
-	}
-	if err := mrtask.Setup(ctx, spec.Output); err != nil {
-		return nil, status.Error(codes.FailedPrecondition, err.Error())
-	}
-	rec := &pb.JobSubmitted{JobId: fmt.Sprintf("job-%s%d", s.cfg.IDPrefix, s.seq+1), Job: m, Splits: splits, Rules: currentRules}
+	rec := &pb.JobSubmitted{JobId: fmt.Sprintf("job-%s%d", s.cfg.IDPrefix, s.seq+1), Job: m, Splits: splits, Rules: currentRules,
+		MaxTaskFailures: proto.Uint32(uint32(max(0, s.cfg.MaxTaskFailures)))}
 	now := s.now()
 	if err := s.record(&pb.LogRecord{Record: &pb.LogRecord_JobSubmitted{JobSubmitted: rec}}, now); err != nil {
 		return nil, err
@@ -435,6 +454,10 @@ func (s *Server) submit(rec *pb.JobSubmitted, at time.Time) {
 		ran:       map[Task]pb.Locality{},
 		output:    outputKey(rec.GetJob().GetOutput()),
 		submitted: at,
+		limit:     s.cfg.MaxTaskFailures,
+	}
+	if rec.MaxTaskFailures != nil {
+		j.limit = int(rec.GetMaxTaskFailures())
 	}
 	j.tasks.legacy = rec.GetRules() == 0
 	s.jobs[j.id] = j
@@ -449,18 +472,26 @@ func (s *Server) submit(rec *pb.JobSubmitted, at time.Time) {
 }
 
 // forget drops the ended jobs beyond cfg.KeepJobs, those that ended first,
-// and their records from the log. A nonpositive limit retains all jobs. It
-// does nothing during a replay, which needs each job until its last record.
+// and their records from the log. It keeps the newest job, so that a restart
+// from the log does not give out its ID again. A nonpositive limit retains all
+// jobs. It does nothing during a replay, which needs each job until its last
+// record.
 func (s *Server) forget() {
 	n := len(s.ended) - s.cfg.KeepJobs
 	if s.cfg.KeepJobs <= 0 || n <= 0 || s.replaying {
 		return
 	}
+	newest := s.order[len(s.order)-1]
 	for _, j := range s.ended[:n] {
-		delete(s.jobs, j.id)
+		if j != newest {
+			delete(s.jobs, j.id)
+		}
 	}
-	s.ended = slices.Clone(s.ended[n:])
-	s.order = slices.DeleteFunc(s.order, func(j *job) bool { return s.jobs[j.id] == nil })
+	gone := func(j *job) bool { return s.jobs[j.id] == nil }
+	if !slices.ContainsFunc(s.ended, gone) {
+		return
+	}
+	s.ended, s.order = slices.DeleteFunc(s.ended, gone), slices.DeleteFunc(s.order, gone)
 	s.compact()
 }
 
@@ -515,8 +546,8 @@ func (s *Server) compact() {
 // the nearest to their input (§3.4), and its reduce tasks once every map task
 // has completed (§3.1). Among the jobs the worker can run (ADR 0027), those
 // of the highest priority come first, and of these the one with the fewest
-// running attempts, then the oldest, so that equal jobs share the workers
-// (ADR 0030). Once no job has a task that nobody runs, it hands out backup
+// running attempts, then the one that has waited longest since it was given a
+// worker, so that equal jobs share the workers (ADR 0030). Once no job has a task that nobody runs, it hands out backup
 // attempts if enabled (§3.6, or LATE), in the same order of jobs.
 // It returns a wait instruction when there is none of these, or a shutdown
 // instruction after Shutdown. Errors are NotFound for an unknown worker,
@@ -550,17 +581,16 @@ func (s *Server) RequestTask(_ context.Context, req *pb.RequestTaskRequest) (*pb
 func (s *Server) pick(worker string, now time.Time) (j *job, t Task, backup bool) {
 	info := s.workerInfo(worker)
 	jobs := s.runnable(info)
-	idle := map[*job]bool{} // jobs with a task that they hold back
+	heldBack := map[*job]bool{} // jobs with a task that no one runs yet
 	for _, j := range jobs {
 		t, ok := j.tasks.Next(func(i uint32) int { return int(locality(j.splits[i], info)) })
 		if ok && !s.holdBack(j, t, info, now) {
 			return j, t, false
 		}
-		idle[j] = ok
+		heldBack[j] = ok
 	}
-	params := s.cfg.lateParams()
 	for _, j := range jobs {
-		if idle[j] {
+		if heldBack[j] {
 			continue
 		}
 		var ok bool
@@ -568,13 +598,7 @@ func (s *Server) pick(worker string, now time.Time) (j *job, t Task, backup bool
 		case SpeculationPaper:
 			t, ok = j.tasks.Backup(worker)
 		case SpeculationLate:
-			backups := 0 // of every job: the cap is on what the workers do
-			for _, other := range s.running {
-				backups += other.tasks.runningBackups()
-			}
-			if backups < params.maxBackups(s.workers.Len()) {
-				t, ok = j.tasks.LateBackup(worker, now, params, s.workers.Len())
-			}
+			t, ok = j.tasks.LateBackup(worker, now, s.cfg.lateParams(), s.workers.Len())
 		}
 		if ok {
 			return j, t, true
@@ -600,7 +624,7 @@ func (s *Server) runnable(info *pb.WorkerInfo) []*job {
 		attempts[j] = j.tasks.attemptsRunning()
 	}
 	slices.SortStableFunc(jobs, func(a, b *job) int {
-		return cmp.Or(cmp.Compare(b.spec.GetPriority(), a.spec.GetPriority()), cmp.Compare(attempts[a], attempts[b]))
+		return cmp.Or(cmp.Compare(b.spec.GetPriority(), a.spec.GetPriority()), cmp.Compare(attempts[a], attempts[b]), cmp.Compare(a.turn, b.turn))
 	})
 	return jobs
 }
@@ -622,6 +646,8 @@ func (s *Server) assign(j *job, t Task, worker string, now time.Time, backup boo
 	if t.Kind == pb.TaskKind_TASK_KIND_MAP {
 		rec.Locality = locality(j.splits[t.Index], s.workerInfo(worker))
 	}
+	s.turns++
+	j.turn = s.turns
 	j.placed[t] = append(j.placed[t], rec.GetLocality())
 	j.attempt(t, attempt, worker, now, backup)
 	if err := s.record(&pb.LogRecord{Record: &pb.LogRecord_TaskAssigned{TaskAssigned: rec}}, now); err != nil {
@@ -779,9 +805,9 @@ func (s *Server) report(j *job, req *pb.ReportTaskRequest, at time.Time) (accept
 		case !counted || err != nil: // a stale or invalid report changes nothing
 		case f.GetFatal():
 			s.end(j, fmt.Sprintf("%v cannot run: %s", t, f.GetMessage()), at)
-		case s.cfg.MaxTaskFailures > 0 && n >= s.cfg.MaxTaskFailures && f.GetLostOutput() == nil:
+		case j.limit > 0 && n >= j.limit && f.GetLostOutput() == nil:
 			s.end(j, fmt.Sprintf("%v failed %d times; the last error: %s", t, n, f.GetMessage()), at)
-		case s.cfg.MaxTaskFailures > 0 && s.lostShared(j, f.GetLostOutput()) >= s.cfg.MaxTaskFailures:
+		case j.limit > 0 && s.lostShared(j, f.GetLostOutput()) >= j.limit:
 			m := Task{pb.TaskKind_TASK_KIND_MAP, f.GetLostOutput().GetMapIndex()}
 			s.end(j, fmt.Sprintf("%v failed, or its output was lost from shared storage, %d times; the last error: %s",
 				m, j.tasks.Failures(m), f.GetMessage()), at)

@@ -1,6 +1,7 @@
 package coordinator
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
+	"github.com/exios66/mapreduce-reloaded/go/internal/storage"
+	"github.com/exios66/mapreduce-reloaded/go/internal/storage/s3test"
 )
 
 // The tests of jobs that run at the same time (#52, ADR 0030).
@@ -140,22 +143,43 @@ func TestBackupsWaitForEveryJobsTasks(t *testing.T) {
 	}
 }
 
-// LATE's cap on running backups is on those of every job together.
-func TestLateCapCountsEveryJob(t *testing.T) {
-	now := time.Unix(1000, 0)
-	s := NewServer(Config{Speculation: SpeculationLate, SlowTaskPercentile: 100, Now: func() time.Time { return now }})
-	w := registerN(t, s, 4)
-	for i := range 2 {
-		submitMaps(t, s, 1, nil)
-		run := next(t, s, w[i])
-		now = now.Add(time.Minute)
-		if _, err := s.Heartbeat(ctx, &pb.HeartbeatRequest{WorkerId: w[i], Running: []*pb.TaskProgress{{Attempt: run, FractionDone: 0.1}}}); err != nil {
-			t.Fatal(err)
-		}
-		now = now.Add(time.Minute)
+// Jobs of the same priority take turns, however few workers there are, and a
+// new one is next.
+func TestJobsTakeTurns(t *testing.T) {
+	s := NewServer(Config{})
+	w := register(t, s)
+	jobs := []string{submitMaps(t, s, 3, nil), submitMaps(t, s, 3, nil)}
+	var got []string
+	run := func() {
+		id := next(t, s, w)
+		got = append(got, id.GetTask().GetJobId())
+		succeed(t, s, w, id, outputs(id.GetTask().GetIndex(), 1))
 	}
-	if got := ask(t, s, w[2:]...); got[0] == "" || got[1] != "" {
-		t.Errorf("backups of %v; want one, a tenth of the workers", got)
+	run()
+	run()
+	run()
+	jobs = append(jobs, submitMaps(t, s, 1, nil))
+	run()
+	run()
+	if want := []string{jobs[0], jobs[1], jobs[0], jobs[2], jobs[1]}; !slices.Equal(got, want) {
+		t.Errorf("tasks of %v, want %v", got, want)
+	}
+}
+
+// A job that holds a map task back for a worker nearer to its input starts
+// no backup attempt either: it still has a task that nobody runs.
+func TestNoBackupWhileATaskIsHeldBack(t *testing.T) {
+	s := NewServer(Config{Backups: true, LocalityWait: time.Hour, Locate: func(sp *pb.InputSplit) []string {
+		return []string{fmt.Sprint("host-", sp.GetOffset()/4)}
+	}})
+	w := registerN(t, s, 2)
+	near, err := s.RegisterWorker(ctx, &pb.RegisterWorkerRequest{Worker: &pb.WorkerInfo{Host: "host-0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := submitMaps(t, s, 2, nil)
+	if got := ask(t, s, near.GetWorkerId(), w[0], w[1]); !slices.Equal(got, []string{job, "", ""}) {
+		t.Errorf("tasks of %q, want one of %s and no backup", got, job)
 	}
 }
 
@@ -194,6 +218,62 @@ func TestRunningJobsNeedOutputsOfTheirOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	submitJob(t, s, out, 1, nil)
+}
+
+// slowList is a storage whose List waits until it may go on.
+type slowList struct {
+	storage.Backend
+	listing, goOn chan struct{}
+}
+
+func (s slowList) List(ctx context.Context, pattern string) ([]string, error) {
+	s.listing <- struct{}{}
+	<-s.goOn
+	return s.Backend.List(ctx, pattern)
+}
+
+// A store that is slow to say whether a new job's output is free holds up
+// no other job, and the output is taken meanwhile.
+func TestSlowOutputHoldsUpNoOtherJob(t *testing.T) {
+	out := storage.Join(s3test.Start(t), "out")
+	st, err := storage.For(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow := slowList{st, make(chan struct{}), make(chan struct{})}
+	storage.Register("s3", slow)
+	s := NewServer(Config{})
+	job := submitMaps(t, s, 1, nil)
+	in := oneLine(t)
+	submit := func() error {
+		_, err := s.SubmitJob(ctx, &pb.SubmitJobRequest{Job: &pb.JobSpec{Program: "wordcount", Inputs: []string{in}, Output: out, NumReduceTasks: 1}})
+		return err
+	}
+	submitted := make(chan error)
+	go func() { submitted <- submit() }()
+	<-slow.listing
+	if !s.mu.TryLock() {
+		t.Error("the coordinator is locked while it waits for the store")
+	} else {
+		s.mu.Unlock()
+		if got := jobStatus(t, s, job).GetState(); got != pb.JobState_JOB_STATE_PENDING {
+			t.Errorf("%s is %v", job, got)
+		}
+		assertCode(t, submit(), codes.AlreadyExists)
+	}
+	slow.goOn <- struct{}{}
+	if err := <-submitted; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CancelJob(ctx, &pb.CancelJobRequest{JobId: "job-2"}); err != nil {
+		t.Fatal(err)
+	}
+	go func() { submitted <- submit() }() // the output is free again
+	<-slow.listing
+	slow.goOn <- struct{}{}
+	if err := <-submitted; err != nil {
+		t.Error(err)
+	}
 }
 
 // A lost worker and a restart stop the attempts of every running job, and
@@ -290,9 +370,60 @@ func TestKeepJobsOfALongJob(t *testing.T) {
 	if m := next(t, s, w); m.GetTask().GetJobId() != long || !succeed(t, s, w, m, outputs(1, 1)) || !succeed(t, s, w, next(t, s, w), nil) {
 		t.Fatal("the long job does not finish")
 	}
-	kept(long) // the last to end, though the first submitted
+	kept(long, "job-6") // the last to end, and the newest, whose number the next one follows
 	if id := submitMaps(t, s, 1, nil); id != "job-7" {
 		t.Errorf("the next job is %s", id)
+	}
+}
+
+// No ID is given out twice, even if the newest job is the first to be
+// forgotten: a client may still ask for it.
+func TestIDsAreNotReusedAfterForgetting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "coordinator.log")
+	s := recoverServer(t, Config{KeepJobs: 1}, path)
+	var jobs []string
+	for range 3 {
+		jobs = append(jobs, submitMaps(t, s, 1, nil))
+	}
+	for _, id := range []string{jobs[2], jobs[1], jobs[0]} {
+		if _, err := s.CancelJob(ctx, &pb.CancelJobRequest{JobId: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s = recoverServer(t, Config{KeepJobs: 1}, path)
+	if id := submitMaps(t, s, 1, nil); id != "job-4" {
+		t.Errorf("the next job is %s, want job-4", id)
+	}
+}
+
+// A job keeps the limit on failures it was submitted under: a restart with
+// another neither revives a failed job, beside one that now writes to its
+// output, nor ends one that ran on.
+func TestAJobKeepsItsFailureLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "coordinator.log")
+	s := recoverServer(t, Config{MaxTaskFailures: 2}, path)
+	fail := func(times int) {
+		w := register(t, s)
+		for range times {
+			req := &pb.ReportTaskRequest{WorkerId: w, Attempt: next(t, s, w), Outcome: &pb.ReportTaskRequest_Failure{Failure: &pb.TaskFailure{Message: "boom"}}}
+			if _, err := s.ReportTask(ctx, req); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	out := t.TempDir()
+	failed := submitJob(t, s, out, 1, nil)
+	fail(2)
+	submitJob(t, s, out, 1, nil)
+	s = recoverServer(t, Config{MaxTaskFailures: 5}, path)
+	if got := jobStatus(t, s, failed).GetState(); got != pb.JobState_JOB_STATE_FAILED {
+		t.Errorf("a failed job is %v after a restart with a higher limit", got)
+	}
+	long := submitMaps(t, s, 1, priority(1))
+	fail(4)
+	s = recoverServer(t, Config{MaxTaskFailures: 2}, path)
+	if got := jobStatus(t, s, long).GetState(); got != pb.JobState_JOB_STATE_MAPPING {
+		t.Errorf("a running job is %v after a restart with a lower limit", got)
 	}
 }
 
@@ -432,5 +563,10 @@ func TestAttemptLogsAreBounded(t *testing.T) {
 	}
 	if j.logBytes != 0 {
 		t.Errorf("%d bytes counted for logs that are gone", j.logBytes)
+	}
+	// So that the attempts of a job that fails a lot fit in one gRPC reply.
+	j.attemptReported(Task{reduceKind, 0}, 0, "w1", "x"+strings.Repeat("é", maxLog), "")
+	if got := j.attempts[0].Error; got != "x"+strings.Repeat("é", maxLog/2-1) {
+		t.Errorf("kept %d bytes of an error", len(got))
 	}
 }

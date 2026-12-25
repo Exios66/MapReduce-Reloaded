@@ -5,10 +5,12 @@ import grpc
 import pytest
 from test_coordinator_server import (
     CTX,
+    FAILED,
     MAP,
     MAPPING,
     PENDING,
     REDUCE,
+    REDUCING,
     Aborted,
     Coordinator,
     MemLog,
@@ -61,7 +63,8 @@ def submit(tmp_path):
         inp = tmp_path / f"in-{n}.txt"
         inp.write_bytes(b"a b\n" * m)
         spec = {"program": "wordcount", "output": str(tmp_path / f"out-{n}"), **spec}
-        return c.submit(inputs=[str(inp)], num_reduce_tasks=1, split_size_bytes=4, **spec)
+        spec = {"num_reduce_tasks": 1, **spec}
+        return c.submit(inputs=[str(inp)], split_size_bytes=4, **spec)
 
     return job
 
@@ -144,20 +147,54 @@ def test_backups_wait_for_every_jobs_tasks(submit, mode):
     assert c.status(j1).backup_attempts == 1
 
 
-def test_late_cap_counts_every_job(submit):
-    """LATE's cap on running backups is on those of every job together."""
-    now = [1000.0]
-    cfg = Config(speculation=SPECULATION_LATE, slow_task_percentile=100, now=lambda: now[0])
-    c = Coordinator(Server(cfg))
-    w = register(c, 4)
+def test_jobs_take_turns(submit):
+    """Jobs of the same priority take turns, however few workers there are, and
+    a new one is next."""
+    c = Coordinator(Server(Config(backups=False)))
+    w, got = c.register(), []
+
+    def run(times):
+        for _ in range(times):
+            id = c.next(w)
+            got.append(id.task.job_id)
+            assert c.succeed(w, id, outputs(id.task.index, 1))
+
+    j1, j2 = submit(c, 3), submit(c, 3)
+    run(3)
+    j3 = submit(c)
+    run(2)
+    assert got == [j1, j2, j1, j3, j2]
+
+
+def test_reduce_attempts_count_too(submit):
+    """A job's share is of its reduce tasks as well as its map tasks."""
+    c = Coordinator(Server(Config(backups=False)))
+    w = register(c, 2)
+    j1 = submit(c, num_reduce_tasks=2)
+    assert c.succeed(w[0], c.next(w[0]), outputs(0, 2))
+    assert ask(c, w[1]) == [j1]
+    j2 = submit(c, 3)
+    for i in range(2):  # it has no other attempt running, and the first job does
+        id = c.next(w[0])
+        assert id.task.job_id == j2 and c.succeed(w[0], id, outputs(i, 1))
+
+
+def test_status_of_several_jobs(submit):
+    """Each worker's running tasks, their progress and their loss are those of
+    every job."""
+    tick = [100.0]
+    c = Coordinator(Server(Config(backups=False, worker_timeout=60, clock=lambda: tick[0])))
+    w = register(c, 2)
+    jobs = [submit(c), submit(c)]
     for i in range(2):
-        submit(c)
-        run = c.next(w[i])
-        now[0] += 60
-        c.report_progress(w[i], run, 0.1)
-        now[0] += 60
-    first, second = ask(c, *w[2:])
-    assert first and not second, "want one backup, a tenth of the workers"
+        c.report_progress(w[i], c.next(w[i]), 0.25 * (i + 1))
+    workers = {s.worker.id: s for s in c.s.status().workers}
+    for i in range(2):
+        of = JobTask(jobs[i], Task(MAP, 0))
+        assert workers[w[i]].running == [of] and workers[w[i]].progress == {of: 0.25 * (i + 1)}
+    tick[0] += 100
+    c.s.expire(tick[0])
+    assert [a.outcome for j in jobs for a in attempts(c, j)] == ["lost", "lost"]
 
 
 def test_unrunnable_job_holds_up_no_other(submit):
@@ -216,6 +253,9 @@ def test_recover_several_jobs(start, submit):
     assert [st.map_tasks_completed for st in before] == [0, 0]
     w = register(c, 4)
     assert ask(c, *w) == jobs * 2
+    c = start(**cfg)  # with attempts of both running
+    w = register(c, 4)
+    assert ask(c, *w) == jobs * 2, "a task still counts as running"
     assert c.heartbeat(w[0], run).cancel == [run], "an attempt of before the restart still counts"
 
 
@@ -243,8 +283,62 @@ def test_keep_jobs_of_a_long_job(start, submit):
     m = c.next(w)
     assert m.task.job_id == long
     assert c.succeed(w, m, outputs(1, 1)) and c.succeed(w, c.next(w))
-    assert kept(c) == [long]  # the last to end, though the first submitted
+    # The last to end, and the newest, whose number the next one follows.
+    assert kept(c) == [long, "job-6"]
     assert submit(c) == "job-7"
+
+
+def test_a_healed_server_keeps_a_job_that_never_ended(start, submit):
+    """A job whose end the log refused runs on once the log works again, and
+    the healed server does not count it among the ended jobs to forget."""
+    c = start(keep_jobs=1)
+    w = c.register()
+    job = submit(c)
+    c.succeed(w, c.next(w), outputs(0, 1))
+    last = c.next(w)
+    c.s._cfg.log.close()
+    with pytest.raises(Aborted, match="log"):
+        c.succeed(w, last)
+    for _ in range(2):
+        cancel(c, submit(c))
+    assert c.status(job).state == REDUCING
+
+
+def test_ids_are_not_reused_after_forgetting(start, submit):
+    """No ID is given out twice, even if the newest job is the first to be
+    forgotten: a client may still ask for it."""
+    c = start(keep_jobs=1)
+    jobs = [submit(c) for _ in range(3)]
+    for job in reversed(jobs):
+        cancel(c, job)
+    assert submit(start(keep_jobs=1)) == "job-4"
+
+
+def test_a_job_keeps_its_failure_limit(start, submit, tmp_path):
+    """A job keeps the limit on failures it was submitted under: a restart with
+    another neither revives a failed job, beside one that now writes to its
+    output, nor ends one that ran on."""
+
+    def fail(c, times):
+        w = c.register()
+        for _ in range(times):
+            req = coordinator_pb2.ReportTaskRequest(
+                worker_id=w,
+                attempt=c.next(w),
+                failure=coordinator_pb2.TaskFailure(message="boom"),
+            )
+            c.s.ReportTask(req, CTX)
+
+    c, out = start(max_task_failures=2), str(tmp_path / "out")
+    failed = submit(c, output=out)
+    fail(c, 2)
+    submit(c, output=out)
+    c = start(max_task_failures=5)
+    assert c.status(failed).state == FAILED
+    long = submit(c, priority=1)
+    fail(c, 4)
+    c = start(max_task_failures=2)
+    assert c.status(long).state == MAPPING
 
 
 def test_compact_keeps_losses_of_kept_jobs(start, submit):
@@ -338,3 +432,6 @@ def test_attempt_logs_are_bounded(submit):
     for i in range(MAX_ATTEMPTS):  # attempts that drop off take their logs along
         s._attempt(j, Task(REDUCE, i), 0, "w1", 1.0, False)
     assert j.log_bytes == 0
+    # So that the attempts of a job that fails a lot fit in one gRPC reply.
+    j.reported(Task(REDUCE, 0), 0, "w1", "x" + "é" * MAX_LOG, "")
+    assert j.attempts[0].error == "x" + "é" * (MAX_LOG // 2 - 1)

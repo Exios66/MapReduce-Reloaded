@@ -12,10 +12,10 @@ that have a task this worker can run, and picks:
 
 1. the highest `-priority` (default 0);
 2. among those, the job with the fewest attempts running;
-3. among those, the oldest.
+3. among those, the one that has waited longest since it was given a worker.
 
-So two jobs of the same priority each get half of the workers, and when one
-runs out of tasks the other gets them all. A task that has started is never
+So two jobs of the same priority each get half of the workers, or take turns
+with a single one, and when one runs out of tasks the other gets them all. A task that has started is never
 stopped for another job. A job is `PENDING` until its first task starts.
 
 | Part | Go | Python |
@@ -49,15 +49,19 @@ curl -s http://127.0.0.1:18780/api/v1/jobs/job-1
 An error is `{"error": {"code": "NOT_FOUND", "message": "..."}}`, with the
 HTTP status that fits.
 
-From Python, which also reads and sends a job file:
+From Python:
 
 ```python
 from mapreduce_reloaded.client import Client
 
 jobs = Client("http://127.0.0.1:18780")
-job = jobs.submit("examples/wordcount.py", "/corpus/*.txt", "/data/out/sdk", num_reduce_tasks=4)
+job = jobs.submit("wordcount", "/corpus/*.txt", "/data/out/sdk", num_reduce_tasks=4)
 print(jobs.wait(job).counters.values["map.input.records"])
 ```
+
+A path ending in `.go` or `.py` instead of a program's name sends that job
+file. The Compose workers run Python ones with the override
+`deploy/compose/python-udf.yaml` ([ADR 0029](../design/0029-job-files-in-both-languages.md)).
 
 ## Finding out why a task failed
 
@@ -70,8 +74,9 @@ attempt that failed or logged something:
 error: task: user code panicked on record 26: ValueError: no birds
 ```
 
-The coordinator keeps these in memory, at most 256 KiB for each job. After a
-restart it knows only what it has heard since.
+The coordinator keeps these in memory: the logs of a job up to 256 KiB, the
+first 4 KiB of each error, and only the last 512 attempts. After a restart it
+knows only what it has heard since.
 
 ## How we know it works
 

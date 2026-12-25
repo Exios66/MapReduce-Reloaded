@@ -340,3 +340,30 @@ func TestServerCloseLog(t *testing.T) {
 		}
 	}
 }
+
+// A job whose end the log refused runs on once the log works again, and the
+// healed server does not count it among the ended jobs to forget.
+func TestHealedServerKeepsAJobThatNeverEnded(t *testing.T) {
+	s, log, err := Recover(Config{KeepJobs: 1}, filepath.Join(t.TempDir(), "coordinator.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	w := register(t, s)
+	job := submitMaps(t, s, 1, nil)
+	succeed(t, s, w, next(t, s, w), outputs(0, 1))
+	last := next(t, s, w)
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.ReportTask(ctx, &pb.ReportTaskRequest{WorkerId: w, Attempt: last, Outcome: &pb.ReportTaskRequest_Success{Success: &pb.TaskSuccess{}}})
+	assertCode(t, err, codes.Unavailable)
+	for range 2 {
+		if _, err := s.CancelJob(ctx, &pb.CancelJobRequest{JobId: submitMaps(t, s, 1, nil)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := jobStatus(t, s, job).GetState(); got != pb.JobState_JOB_STATE_REDUCING {
+		t.Errorf("%s is %v", job, got)
+	}
+}

@@ -197,9 +197,13 @@ type JobSubmitted struct {
 	//   1: map output in shared storage survives its worker, and the job ends
 	//      with its last reduce task (ADR 0026).
 	//   2: as 1, but other jobs may run at the same time (ADR 0030).
-	Rules         uint32 `protobuf:"varint,4,opt,name=rules,proto3" json:"rules,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Rules uint32 `protobuf:"varint,4,opt,name=rules,proto3" json:"rules,omitempty"`
+	// The coordinator's -max-task-failures when it accepted the job, which the
+	// job keeps: replayed under another limit, its records would end it earlier
+	// or later than they did. Unset in logs written before the field existed.
+	MaxTaskFailures *uint32 `protobuf:"varint,5,opt,name=max_task_failures,json=maxTaskFailures,proto3,oneof" json:"max_task_failures,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *JobSubmitted) Reset() {
@@ -256,6 +260,13 @@ func (x *JobSubmitted) GetSplits() []*InputSplit {
 func (x *JobSubmitted) GetRules() uint32 {
 	if x != nil {
 		return x.Rules
+	}
+	return 0
+}
+
+func (x *JobSubmitted) GetMaxTaskFailures() uint32 {
+	if x != nil && x.MaxTaskFailures != nil {
+		return *x.MaxTaskFailures
 	}
 	return 0
 }
@@ -465,12 +476,14 @@ const file_mapreduce_v1_log_proto_rawDesc = "" +
 	"\trestarted\x18\x05 \x01(\v2\x17.mapreduce.v1.RestartedH\x00R\trestarted\x12A\n" +
 	"\rjob_cancelled\x18\a \x01(\v2\x1a.mapreduce.v1.JobCancelledH\x00R\fjobCancelled\x12*\n" +
 	"\x02at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\x02atB\b\n" +
-	"\x06record\"\x96\x01\n" +
+	"\x06record\"\xdd\x01\n" +
 	"\fJobSubmitted\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12'\n" +
 	"\x03job\x18\x02 \x01(\v2\x15.mapreduce.v1.JobSpecR\x03job\x120\n" +
 	"\x06splits\x18\x03 \x03(\v2\x18.mapreduce.v1.InputSplitR\x06splits\x12\x14\n" +
-	"\x05rules\x18\x04 \x01(\rR\x05rules\"\x96\x01\n" +
+	"\x05rules\x18\x04 \x01(\rR\x05rules\x12/\n" +
+	"\x11max_task_failures\x18\x05 \x01(\rH\x00R\x0fmaxTaskFailures\x88\x01\x01B\x14\n" +
+	"\x12_max_task_failures\"\x96\x01\n" +
 	"\fTaskAssigned\x125\n" +
 	"\aattempt\x18\x01 \x01(\v2\x1b.mapreduce.v1.TaskAttemptIdR\aattempt\x12\x1b\n" +
 	"\tworker_id\x18\x02 \x01(\tR\bworkerId\x122\n" +
@@ -543,6 +556,7 @@ func file_mapreduce_v1_log_proto_init() {
 		(*LogRecord_Restarted)(nil),
 		(*LogRecord_JobCancelled)(nil),
 	}
+	file_mapreduce_v1_log_proto_msgTypes[1].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

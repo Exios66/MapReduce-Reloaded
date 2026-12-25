@@ -35,6 +35,7 @@ type model struct {
 	job      string
 	priority int32
 	started  bool // a worker was given a task of it
+	last     int  // the step in which a worker last was, plus one; 0 if none was
 	m, r     int
 	shared   bool // map output goes to shared storage, where it outlives its worker
 	ended    bool // succeeded, failed or cancelled
@@ -204,6 +205,12 @@ func runModel(t *testing.T, seed uint64) {
 		switch {
 		case resp.GetAccepted():
 			md.done[a.task()] = true
+			for k, twin := range md.live { // given up for good, also if this output is lost
+				if twin.task() == a.task() {
+					md.given[k] = twin
+					delete(md.live, k)
+				}
+			}
 			md.counts[a.task()] = req.GetSuccess().GetCounters().GetValues()
 			if a.task().Kind == mapKind {
 				md.doneBy[a.task()] = a.worker
@@ -237,7 +244,8 @@ func runModel(t *testing.T, seed uint64) {
 			// The job whose turn it is, if one has a task nobody runs.
 			var turn *model
 			for _, md := range running() {
-				if md.idle() && (turn == nil || md.priority > turn.priority || md.priority == turn.priority && md.attempts() < turn.attempts()) {
+				if md.idle() && (turn == nil || md.priority > turn.priority || md.priority == turn.priority &&
+					(md.attempts() < turn.attempts() || md.attempts() == turn.attempts() && md.last < turn.last)) {
 					turn = md
 				}
 			}
@@ -256,6 +264,7 @@ func runModel(t *testing.T, seed uint64) {
 				continue
 			}
 			md := byJob[id.GetTask().GetJobId()]
+			md.last = step + 1
 			if md.started = true; md.ended {
 				fail("step %d: %v offered of a job that has ended", step, id)
 			}
@@ -397,6 +406,7 @@ func runModel(t *testing.T, seed uint64) {
 					fail("step %d: after a restart\n%v\n%v\nwant\n%v\n%v", step, after.status, after.skip, before.status, before.skip)
 				}
 				md.stopAll()
+				md.last = 0 // whose turn it is does not outlive the coordinator
 			}
 			workers = nil
 		}

@@ -82,9 +82,12 @@ HTTP, follows them and cancels them. The coordinator must run with `-api`:
 from mapreduce_reloaded.client import Client
 
 jobs = Client("http://127.0.0.1:18780")
-job = jobs.submit("../examples/wordcount.py", "/corpus/*.txt", "/data/out/py")
+job = jobs.submit("wordcount", "/corpus/*.txt", "/data/out/py")
 print(jobs.wait(job).counters.values)
 ```
+
+The first argument may also be the path of a `.py` or `.go` job file, for
+workers that run that language's.
 
 ## Layout (`mapreduce_reloaded/`)
 

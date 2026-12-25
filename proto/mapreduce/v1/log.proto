@@ -41,6 +41,10 @@ message JobSubmitted {
   //      with its last reduce task (ADR 0026).
   //   2: as 1, but other jobs may run at the same time (ADR 0030).
   uint32 rules = 4;
+  // The coordinator's -max-task-failures when it accepted the job, which the
+  // job keeps: replayed under another limit, its records would end it earlier
+  // or later than they did. Unset in logs written before the field existed.
+  optional uint32 max_task_failures = 5;
 }
 
 // An attempt was started on a worker.
