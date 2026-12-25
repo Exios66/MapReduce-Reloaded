@@ -208,7 +208,7 @@ mr cat </data/output-dir>
 | `-wait` | Wait for the job and print its status and counters |
 | `-shuffle storage` | Keep map output with the job's output instead of on the worker that made it, so a lost worker costs no finished map task ([ADR 0026](docs/design/0026-durable-shuffle.md)). Default: `worker` |
 | `-udf go\|python` | The job file's language, if its name does not end in `.go` or `.py` |
-| `-python PATH` | The Python that `mr run -local` runs a Python job file with. Default: `python3` |
+| `-python PATH` | The Python that `mr run -local` runs a Python job file with. It needs the `mapreduce_reloaded` package, as the one `make venv` creates in `python/.venv` has. Default: `python3` |
 | `-combiner=false` | Do not run the job's `Combine` |
 | `-param name=value` | A parameter for the job's code; repeatable |
 

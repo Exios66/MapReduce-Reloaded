@@ -117,7 +117,7 @@ What is bounded instead is memory:
 
 ### Interpreted job files
 
-A user's job is a Go source file that each worker interprets with
+A user's job can be a Go source file, which each worker interprets with
 [Yaegi](https://github.com/traefik/yaegi), because the image has no
 compiler ([ADR 0015](design/0015-user-job-files.md)). Yaegi's version is
 pinned in `go/go.mod`. This is a cost of Go as the job language in a static

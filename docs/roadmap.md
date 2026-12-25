@@ -214,7 +214,7 @@ Ranked by value. Tiers A and B are the "improve and fit modern use" deliverable.
 ```
 
 This is the target. Today storage is the local filesystem, a shared volume
-or an S3-compatible store (#41), workers are Go or Python, and the UDF host is Phase 5 stretch work.
+or an S3-compatible store (#41), workers are Go or Python, and the UDF host is a subprocess for job files in the other language (ADR 0029).
 
 **Pull-based scheduling** (as in MIT 6.824): idle workers call `RequestTask`. This keeps the coordinator simple and makes heartbeats piggyback naturally.
 

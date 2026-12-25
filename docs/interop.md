@@ -111,8 +111,8 @@ Python workers are here to check the contract, not to be fast. No experiment
 has timed them against the Go ones, and the published results use Go workers
 only.
 
-A Python job file on Go workers was timed once, in a container with 4 vCPUs
-and not on the course VM: word count over 64 MiB on four one-CPU workers took
+A Python job file on Go workers was timed in one session, in a container with 4
+vCPUs and not on the course VM: word count over 64 MiB on four one-CPU workers took
 a median of 7.7 s, against 3.8 s for the compiled program and 9.2 s for
 [`examples/wordcount.go`](../examples/wordcount.go), interpreted
 ([ADR 0029](design/0029-job-files-in-both-languages.md)).
