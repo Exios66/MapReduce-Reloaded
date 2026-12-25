@@ -140,6 +140,7 @@ func TestErrors(t *testing.T) {
 		{"GET", "/api/v1/jobs/job-9/logs", "", nil, 404, "NOT_FOUND", "no such path"},
 		{"DELETE", "/api/v1/jobs/job-9", "", nil, 405, "UNIMPLEMENTED", "use GET"},
 		{"PUT", "/api/v1/jobs", "", nil, 405, "UNIMPLEMENTED", "use GET or POST"},
+		{"OPTIONS", "/api/v1/jobs", "", nil, 405, "UNIMPLEMENTED", "use GET or POST"},
 		{"GET", "/api/v1/jobs/job-9/cancel", "", nil, 405, "UNIMPLEMENTED", "use POST"},
 		{"POST", "/api/v1/jobs", "{", nil, 400, "INVALID_ARGUMENT", ""},
 		{"POST", "/api/v1/jobs", "", nil, 400, "INVALID_ARGUMENT", ""},

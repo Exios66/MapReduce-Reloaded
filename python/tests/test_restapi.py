@@ -136,6 +136,7 @@ BAD = "INVALID_ARGUMENT"
         ("GET", f"{JOBS}/job-9/logs", None, {}, 404, "NOT_FOUND", "no such path"),
         ("DELETE", f"{JOBS}/job-9", None, {}, 405, "UNIMPLEMENTED", "use GET"),
         ("PUT", JOBS, None, {}, 405, "UNIMPLEMENTED", "use GET or POST"),
+        ("OPTIONS", JOBS, None, {}, 405, "UNIMPLEMENTED", "use GET or POST"),
         ("GET", f"{JOBS}/job-9/cancel", None, {}, 405, "UNIMPLEMENTED", "use POST"),
         ("POST", JOBS, "{", {}, 400, BAD, ""),
         ("POST", JOBS, None, {}, 400, BAD, ""),
@@ -159,6 +160,15 @@ def test_errors(serve, method, path, body, headers, code, name, message):
     assert message in reply["error"]["message"]
     if code == 405:
         assert replied["Allow"].replace(", ", " or ") in message
+
+
+def test_head(serve):
+    """A reply to HEAD is refused like the others, but has no body."""
+    with socket.create_connection(("127.0.0.1", serve().port), 10) as s:
+        s.sendall(f"HEAD {JOBS} HTTP/1.0\r\nHost: localhost\r\n\r\n".encode())
+        head, _, body = s.makefile("rb").read().partition(b"\r\n\r\n")
+    assert b" 405 " in head.splitlines()[0] and b"Allow: GET, POST" in head
+    assert body == b""
 
 
 @pytest.mark.parametrize(

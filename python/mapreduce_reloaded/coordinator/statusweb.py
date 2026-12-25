@@ -637,7 +637,7 @@ def handler(
             else:
                 self.send_error(501, f"Unsupported method ({self.command!r})")
 
-        do_PUT = do_PATCH = do_DELETE = do_POST
+        do_HEAD = do_OPTIONS = do_PUT = do_PATCH = do_DELETE = do_POST
 
         def _call(self, path):
             """Answers a request for path with the API's reply."""
@@ -647,7 +647,8 @@ def handler(
                 self.send_header(name, value)
             self.send_header("Content-Length", str(len(reply.body)))
             self.end_headers()
-            self.wfile.write(reply.body)
+            if self.command != "HEAD":
+                self.wfile.write(reply.body)
 
         def log_message(self, format, *args):
             """Suppresses HTTP request and error log messages."""
