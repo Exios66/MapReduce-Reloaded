@@ -595,6 +595,14 @@ def test_other_errors_end_the_worker(scripted):
         scripted(Scripted(register=[grpc.StatusCode.PERMISSION_DENIED]))
 
 
+def test_long_counter_names_can_be_sent():
+    """User code may put its data in a counter's name, and gRPC refuses a
+    report over 4 MiB."""
+    long = "é" * worker_module.MAX_MESSAGE
+    got = worker_module.counters({long + "a" * (5 << 20): 1, long + "b": 2, "ok": 3})
+    assert got.values == {long: 3, "ok": 3}
+
+
 def test_report_for_an_unknown_job_is_dropped(scripted):
     got = scripted(Scripted(map_task(), map_task(), reports=[grpc.StatusCode.NOT_FOUND]))
     assert len(got.reported) == 2 and got.registered == 1

@@ -528,8 +528,8 @@ cut a release.
 ### Fixed
 
 - Workers: a task whose error message or counter name is not valid UTF-8, or
-  whose message is over 4 MiB, now fails like any other. Before, a Go worker
-  registered again for ever, or exited, and the job never ended (#381).
+  is over 4 MiB, now ends like any other. Before, a Go worker registered
+  again for ever, or exited, and the job never ended (#381).
 - Python local mode and worker: a partitioner that returns a number out of range
   fails the record, as in Go. Before, -1 meant the last partition (#381).
 - Client: `mr submit -wait` goes on waiting while the coordinator restarts,

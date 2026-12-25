@@ -58,6 +58,7 @@ func TestReportCanBeSent(t *testing.T) {
 		w.report(nil, log, nil, nil, errors.New("bad caf\xe9")),
 		w.report(nil, log, nil, map[string]int64{"caf\xe9": 1, "ok": 2}, nil),
 		w.report(nil, log, nil, nil, errors.New(strings.Repeat("é", 5<<20))),
+		w.report(nil, log, nil, map[string]int64{strings.Repeat("é", 5<<20): 1}, nil),
 	} {
 		if b, err := proto.Marshal(req); err != nil || len(b) > 1<<20 {
 			t.Errorf("%d bytes, %v", len(b), err)

@@ -26,7 +26,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -539,14 +538,12 @@ func (w *Worker) report(id *pb.TaskAttemptId, log *slog.Logger, outputs []*pb.Pa
 		}
 		req.Outcome = &pb.ReportTaskRequest_Failure{Failure: failure}
 	} else {
+		values := make(map[string]int64, len(counts))
 		for name, n := range counts {
-			if !utf8.ValidString(name) {
-				delete(counts, name)
-				counts[sendable(name)] += n
-			}
+			values[sendable(name)] += n
 		}
 		req.Outcome = &pb.ReportTaskRequest_Success{Success: &pb.TaskSuccess{
-			Outputs: outputs, Counters: &pb.Counters{Values: counts},
+			Outputs: outputs, Counters: &pb.Counters{Values: values},
 		}}
 	}
 	return req
