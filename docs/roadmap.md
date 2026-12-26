@@ -100,7 +100,7 @@ week-by-week schedule and a plain-language walkthrough, is in
   - #35 and #37–#39: the Python worker, Python functions on Go workers and
     the mixed clusters (done);
   - #43–#55: the remaining modern extensions, of which the durable shuffle
-    (#43) and cancelling and listing jobs (part of #52) are done;
+    (#43) and the job service (#52) are done;
   - #59: evaluation of the extensions. LATE (#284, tracked in #45) is built; its experiment
     E7 ran in #349: either backup rule cuts a mixed-speed sort by 32%, with no clear difference between them.
 - **Cluster host:** the course VM (Ubuntu 24.04.4 LTS, 4 vCPUs, 8 GB RAM, 35 GB disk with a 33 GB root, shared). The whole
@@ -186,7 +186,7 @@ Ranked by value. Tiers A and B are the "improve and fit modern use" deliverable.
 - **Columnar formats**: Parquet/Arrow input and output, and JSON Lines.
 - **Job DAGs / pipelines**: chain jobs (`map→reduce→map→reduce`) with a typed Python/Go builder API. This is a lightweight step toward Spark/Beam.
 - **Incremental and micro-batch mode**: re-run only over new input splits (content-hash cache), plus an optional windowed streaming mode.
-- **Job API**: REST and gRPC job submission, a `mr` CLI, a multi-job queue with fair scheduling. `mr cancel` and `mr list` are implemented ([ADR 0028](design/0028-cancel-and-list-jobs.md)).
+- **Job API**: REST and gRPC job submission, a `mr` CLI, a multi-job queue with fair scheduling. Implemented ([ADR 0030](design/0030-job-service.md)).
 
 ---
 
@@ -302,7 +302,7 @@ Each phase ends in a runnable, tested state.
 
 **Phase 6 — Modern extensions (Tier A → B → C)**
 
-- In order: S3 storage → compression and checksums → external shuffle mode (done, #43) → coordinator HA (etcd lease) → LATE speculation (done, #284; measured by E7, #349) → skew/range partitioner → mTLS → Helm + KEDA → Parquet/JSONL → pipelines/DAG → incremental mode.
+- In order: S3 storage → compression and checksums → external shuffle mode (done, #43) → coordinator HA (etcd lease) → LATE speculation (done, #284; measured by E7, #349) → job service (done, #52) → skew/range partitioner → mTLS → Helm + KEDA → Parquet/JSONL → pipelines/DAG → incremental mode.
 
 **Phase 7 — Evaluation & write-up**
 

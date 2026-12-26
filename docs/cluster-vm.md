@@ -192,8 +192,8 @@ ssh -L 18770:127.0.0.1:18770 mr-vm
 
 Containers continue to use `coordinator:7070`.
 
-The status page and Prometheus metrics are at `127.0.0.1:18780` (`/` and
-`/metrics`), also bound only to loopback; forward them the same way with
+The status page, Prometheus metrics and job API are at `127.0.0.1:18780` (`/`,
+`/metrics` and `/api/v1/jobs`), also bound only to loopback; forward them the same way with
 `ssh -L 18780:127.0.0.1:18780 mr-vm`. After `make monitoring-up`, Grafana
 is at `127.0.0.1:13000` and Prometheus at `127.0.0.1:19090`:
 `ssh -L 13000:127.0.0.1:13000 mr-vm`.

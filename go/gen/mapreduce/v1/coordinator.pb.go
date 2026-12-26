@@ -34,8 +34,7 @@ type JobState int32
 
 const (
 	JobState_JOB_STATE_UNSPECIFIED JobState = 0
-	// Accepted, waiting for resources. Not produced yet: a job is MAPPING once
-	// it is submitted, even with no workers.
+	// Accepted, but no worker has been given a task of it yet.
 	JobState_JOB_STATE_PENDING JobState = 1
 	// Map tasks are running.
 	JobState_JOB_STATE_MAPPING JobState = 2
@@ -617,7 +616,10 @@ type ReportTaskRequest struct {
 	//
 	//	*ReportTaskRequest_Success
 	//	*ReportTaskRequest_Failure
-	Outcome       isReportTaskRequest_Outcome `protobuf_oneof:"outcome"`
+	Outcome isReportTaskRequest_Outcome `protobuf_oneof:"outcome"`
+	// The last lines the attempt's user code logged, at most 4 KiB. The
+	// coordinator does not write them to its log.
+	Log           string `protobuf:"bytes,5,opt,name=log,proto3" json:"log,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -689,6 +691,13 @@ func (x *ReportTaskRequest) GetFailure() *TaskFailure {
 		}
 	}
 	return nil
+}
+
+func (x *ReportTaskRequest) GetLog() string {
+	if x != nil {
+		return x.Log
+	}
+	return ""
 }
 
 type isReportTaskRequest_Outcome interface {
@@ -1592,9 +1601,11 @@ type JobSummary struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Its state and progress, without its counters.
 	Status *GetJobStatusResponse `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
-	// The program it runs, and where it writes, from its JobSpec.
+	// The program it runs, where it writes, and its priority, from its
+	// JobSpec.
 	Program       string `protobuf:"bytes,2,opt,name=program,proto3" json:"program,omitempty"`
 	Output        string `protobuf:"bytes,3,opt,name=output,proto3" json:"output,omitempty"`
+	Priority      int32  `protobuf:"varint,4,opt,name=priority,proto3" json:"priority,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1650,6 +1661,228 @@ func (x *JobSummary) GetOutput() string {
 	return ""
 }
 
+func (x *JobSummary) GetPriority() int32 {
+	if x != nil {
+		return x.Priority
+	}
+	return 0
+}
+
+type GetJobAttemptsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// ID from SubmitJobResponse.
+	JobId         string `protobuf:"bytes,1,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetJobAttemptsRequest) Reset() {
+	*x = GetJobAttemptsRequest{}
+	mi := &file_mapreduce_v1_coordinator_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetJobAttemptsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetJobAttemptsRequest) ProtoMessage() {}
+
+func (x *GetJobAttemptsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_mapreduce_v1_coordinator_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetJobAttemptsRequest.ProtoReflect.Descriptor instead.
+func (*GetJobAttemptsRequest) Descriptor() ([]byte, []int) {
+	return file_mapreduce_v1_coordinator_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *GetJobAttemptsRequest) GetJobId() string {
+	if x != nil {
+		return x.JobId
+	}
+	return ""
+}
+
+type GetJobAttemptsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The job's most recent attempts, at most 512, in the order they started.
+	Attempts      []*JobAttempt `protobuf:"bytes,1,rep,name=attempts,proto3" json:"attempts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetJobAttemptsResponse) Reset() {
+	*x = GetJobAttemptsResponse{}
+	mi := &file_mapreduce_v1_coordinator_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetJobAttemptsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetJobAttemptsResponse) ProtoMessage() {}
+
+func (x *GetJobAttemptsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_mapreduce_v1_coordinator_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetJobAttemptsResponse.ProtoReflect.Descriptor instead.
+func (*GetJobAttemptsResponse) Descriptor() ([]byte, []int) {
+	return file_mapreduce_v1_coordinator_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *GetJobAttemptsResponse) GetAttempts() []*JobAttempt {
+	if x != nil {
+		return x.Attempts
+	}
+	return nil
+}
+
+// One attempt at one of a job's tasks.
+type JobAttempt struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Kind    TaskKind               `protobuf:"varint,1,opt,name=kind,proto3,enum=mapreduce.v1.TaskKind" json:"kind,omitempty"`
+	Index   uint32                 `protobuf:"varint,2,opt,name=index,proto3" json:"index,omitempty"`
+	Attempt uint32                 `protobuf:"varint,3,opt,name=attempt,proto3" json:"attempt,omitempty"`
+	// The worker it was given to.
+	WorkerId string `protobuf:"bytes,4,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
+	// By the coordinator's clock; ended_at is unset while the attempt runs.
+	StartedAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
+	EndedAt   *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=ended_at,json=endedAt,proto3" json:"ended_at,omitempty"`
+	// It started while another attempt of the task was running (§3.6).
+	Backup bool `protobuf:"varint,7,opt,name=backup,proto3" json:"backup,omitempty"`
+	// Empty while it runs, then "completed", "failed", "superseded" (another
+	// attempt completed the task first), "lost" (its worker was lost) or
+	// "abandoned" (it was running when the job ended).
+	Outcome string `protobuf:"bytes,8,opt,name=outcome,proto3" json:"outcome,omitempty"`
+	// Why it failed, if it did.
+	Error string `protobuf:"bytes,9,opt,name=error,proto3" json:"error,omitempty"`
+	// The last lines its user code logged, if it has reported.
+	Log           string `protobuf:"bytes,10,opt,name=log,proto3" json:"log,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *JobAttempt) Reset() {
+	*x = JobAttempt{}
+	mi := &file_mapreduce_v1_coordinator_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *JobAttempt) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*JobAttempt) ProtoMessage() {}
+
+func (x *JobAttempt) ProtoReflect() protoreflect.Message {
+	mi := &file_mapreduce_v1_coordinator_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use JobAttempt.ProtoReflect.Descriptor instead.
+func (*JobAttempt) Descriptor() ([]byte, []int) {
+	return file_mapreduce_v1_coordinator_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *JobAttempt) GetKind() TaskKind {
+	if x != nil {
+		return x.Kind
+	}
+	return TaskKind_TASK_KIND_UNSPECIFIED
+}
+
+func (x *JobAttempt) GetIndex() uint32 {
+	if x != nil {
+		return x.Index
+	}
+	return 0
+}
+
+func (x *JobAttempt) GetAttempt() uint32 {
+	if x != nil {
+		return x.Attempt
+	}
+	return 0
+}
+
+func (x *JobAttempt) GetWorkerId() string {
+	if x != nil {
+		return x.WorkerId
+	}
+	return ""
+}
+
+func (x *JobAttempt) GetStartedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.StartedAt
+	}
+	return nil
+}
+
+func (x *JobAttempt) GetEndedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.EndedAt
+	}
+	return nil
+}
+
+func (x *JobAttempt) GetBackup() bool {
+	if x != nil {
+		return x.Backup
+	}
+	return false
+}
+
+func (x *JobAttempt) GetOutcome() string {
+	if x != nil {
+		return x.Outcome
+	}
+	return ""
+}
+
+func (x *JobAttempt) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+func (x *JobAttempt) GetLog() string {
+	if x != nil {
+		return x.Log
+	}
+	return ""
+}
+
 var File_mapreduce_v1_coordinator_proto protoreflect.FileDescriptor
 
 const file_mapreduce_v1_coordinator_proto_rawDesc = "" +
@@ -1685,12 +1918,13 @@ const file_mapreduce_v1_coordinator_proto_rawDesc = "" +
 	"\x0fWaitInstruction\x12:\n" +
 	"\vretry_after\x18\x01 \x01(\v2\x19.google.protobuf.DurationR\n" +
 	"retryAfter\"\x15\n" +
-	"\x13ShutdownInstruction\"\xe0\x01\n" +
+	"\x13ShutdownInstruction\"\xf2\x01\n" +
 	"\x11ReportTaskRequest\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x125\n" +
 	"\aattempt\x18\x02 \x01(\v2\x1b.mapreduce.v1.TaskAttemptIdR\aattempt\x125\n" +
 	"\asuccess\x18\x03 \x01(\v2\x19.mapreduce.v1.TaskSuccessH\x00R\asuccess\x125\n" +
-	"\afailure\x18\x04 \x01(\v2\x19.mapreduce.v1.TaskFailureH\x00R\afailureB\t\n" +
+	"\afailure\x18\x04 \x01(\v2\x19.mapreduce.v1.TaskFailureH\x00R\afailure\x12\x10\n" +
+	"\x03log\x18\x05 \x01(\tR\x03logB\t\n" +
 	"\aoutcome\"|\n" +
 	"\vTaskSuccess\x129\n" +
 	"\aoutputs\x18\x01 \x03(\v2\x1f.mapreduce.v1.PartitionLocationR\aoutputs\x122\n" +
@@ -1750,12 +1984,31 @@ const file_mapreduce_v1_coordinator_proto_rawDesc = "" +
 	"\x06status\x18\x01 \x01(\v2\".mapreduce.v1.GetJobStatusResponseR\x06status\"\x11\n" +
 	"\x0fListJobsRequest\"@\n" +
 	"\x10ListJobsResponse\x12,\n" +
-	"\x04jobs\x18\x01 \x03(\v2\x18.mapreduce.v1.JobSummaryR\x04jobs\"z\n" +
+	"\x04jobs\x18\x01 \x03(\v2\x18.mapreduce.v1.JobSummaryR\x04jobs\"\x96\x01\n" +
 	"\n" +
 	"JobSummary\x12:\n" +
 	"\x06status\x18\x01 \x01(\v2\".mapreduce.v1.GetJobStatusResponseR\x06status\x12\x18\n" +
 	"\aprogram\x18\x02 \x01(\tR\aprogram\x12\x16\n" +
-	"\x06output\x18\x03 \x01(\tR\x06output*\xb3\x01\n" +
+	"\x06output\x18\x03 \x01(\tR\x06output\x12\x1a\n" +
+	"\bpriority\x18\x04 \x01(\x05R\bpriority\".\n" +
+	"\x15GetJobAttemptsRequest\x12\x15\n" +
+	"\x06job_id\x18\x01 \x01(\tR\x05jobId\"N\n" +
+	"\x16GetJobAttemptsResponse\x124\n" +
+	"\battempts\x18\x01 \x03(\v2\x18.mapreduce.v1.JobAttemptR\battempts\"\xd1\x02\n" +
+	"\n" +
+	"JobAttempt\x12*\n" +
+	"\x04kind\x18\x01 \x01(\x0e2\x16.mapreduce.v1.TaskKindR\x04kind\x12\x14\n" +
+	"\x05index\x18\x02 \x01(\rR\x05index\x12\x18\n" +
+	"\aattempt\x18\x03 \x01(\rR\aattempt\x12\x1b\n" +
+	"\tworker_id\x18\x04 \x01(\tR\bworkerId\x129\n" +
+	"\n" +
+	"started_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tstartedAt\x125\n" +
+	"\bended_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\aendedAt\x12\x16\n" +
+	"\x06backup\x18\a \x01(\bR\x06backup\x12\x18\n" +
+	"\aoutcome\x18\b \x01(\tR\aoutcome\x12\x14\n" +
+	"\x05error\x18\t \x01(\tR\x05error\x12\x10\n" +
+	"\x03log\x18\n" +
+	" \x01(\tR\x03log*\xb3\x01\n" +
 	"\bJobState\x12\x19\n" +
 	"\x15JOB_STATE_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11JOB_STATE_PENDING\x10\x01\x12\x15\n" +
@@ -1763,7 +2016,7 @@ const file_mapreduce_v1_coordinator_proto_rawDesc = "" +
 	"\x12JOB_STATE_REDUCING\x10\x03\x12\x17\n" +
 	"\x13JOB_STATE_SUCCEEDED\x10\x04\x12\x14\n" +
 	"\x10JOB_STATE_FAILED\x10\x05\x12\x17\n" +
-	"\x13JOB_STATE_CANCELLED\x10\x062\xa2\x05\n" +
+	"\x13JOB_STATE_CANCELLED\x10\x062\xff\x05\n" +
 	"\x12CoordinatorService\x12[\n" +
 	"\x0eRegisterWorker\x12#.mapreduce.v1.RegisterWorkerRequest\x1a$.mapreduce.v1.RegisterWorkerResponse\x12R\n" +
 	"\vRequestTask\x12 .mapreduce.v1.RequestTaskRequest\x1a!.mapreduce.v1.RequestTaskResponse\x12O\n" +
@@ -1773,7 +2026,8 @@ const file_mapreduce_v1_coordinator_proto_rawDesc = "" +
 	"\tSubmitJob\x12\x1e.mapreduce.v1.SubmitJobRequest\x1a\x1f.mapreduce.v1.SubmitJobResponse\x12U\n" +
 	"\fGetJobStatus\x12!.mapreduce.v1.GetJobStatusRequest\x1a\".mapreduce.v1.GetJobStatusResponse\x12L\n" +
 	"\tCancelJob\x12\x1e.mapreduce.v1.CancelJobRequest\x1a\x1f.mapreduce.v1.CancelJobResponse\x12I\n" +
-	"\bListJobs\x12\x1d.mapreduce.v1.ListJobsRequest\x1a\x1e.mapreduce.v1.ListJobsResponseBGZEgithub.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1;mapreducev1b\x06proto3"
+	"\bListJobs\x12\x1d.mapreduce.v1.ListJobsRequest\x1a\x1e.mapreduce.v1.ListJobsResponse\x12[\n" +
+	"\x0eGetJobAttempts\x12#.mapreduce.v1.GetJobAttemptsRequest\x1a$.mapreduce.v1.GetJobAttemptsResponseBGZEgithub.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1;mapreducev1b\x06proto3"
 
 var (
 	file_mapreduce_v1_coordinator_proto_rawDescOnce sync.Once
@@ -1788,7 +2042,7 @@ func file_mapreduce_v1_coordinator_proto_rawDescGZIP() []byte {
 }
 
 var file_mapreduce_v1_coordinator_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_mapreduce_v1_coordinator_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_mapreduce_v1_coordinator_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
 var file_mapreduce_v1_coordinator_proto_goTypes = []any{
 	(JobState)(0),                  // 0: mapreduce.v1.JobState
 	(*RegisterWorkerRequest)(nil),  // 1: mapreduce.v1.RegisterWorkerRequest
@@ -1816,68 +2070,78 @@ var file_mapreduce_v1_coordinator_proto_goTypes = []any{
 	(*ListJobsRequest)(nil),        // 23: mapreduce.v1.ListJobsRequest
 	(*ListJobsResponse)(nil),       // 24: mapreduce.v1.ListJobsResponse
 	(*JobSummary)(nil),             // 25: mapreduce.v1.JobSummary
-	(*WorkerInfo)(nil),             // 26: mapreduce.v1.WorkerInfo
-	(*durationpb.Duration)(nil),    // 27: google.protobuf.Duration
-	(*TaskAttemptId)(nil),          // 28: mapreduce.v1.TaskAttemptId
-	(*JobSpec)(nil),                // 29: mapreduce.v1.JobSpec
-	(*InputSplit)(nil),             // 30: mapreduce.v1.InputSplit
-	(*PartitionLocation)(nil),      // 31: mapreduce.v1.PartitionLocation
-	(*Counters)(nil),               // 32: mapreduce.v1.Counters
-	(*timestamppb.Timestamp)(nil),  // 33: google.protobuf.Timestamp
+	(*GetJobAttemptsRequest)(nil),  // 26: mapreduce.v1.GetJobAttemptsRequest
+	(*GetJobAttemptsResponse)(nil), // 27: mapreduce.v1.GetJobAttemptsResponse
+	(*JobAttempt)(nil),             // 28: mapreduce.v1.JobAttempt
+	(*WorkerInfo)(nil),             // 29: mapreduce.v1.WorkerInfo
+	(*durationpb.Duration)(nil),    // 30: google.protobuf.Duration
+	(*TaskAttemptId)(nil),          // 31: mapreduce.v1.TaskAttemptId
+	(*JobSpec)(nil),                // 32: mapreduce.v1.JobSpec
+	(*InputSplit)(nil),             // 33: mapreduce.v1.InputSplit
+	(*PartitionLocation)(nil),      // 34: mapreduce.v1.PartitionLocation
+	(*Counters)(nil),               // 35: mapreduce.v1.Counters
+	(*timestamppb.Timestamp)(nil),  // 36: google.protobuf.Timestamp
+	(TaskKind)(0),                  // 37: mapreduce.v1.TaskKind
 }
 var file_mapreduce_v1_coordinator_proto_depIdxs = []int32{
-	26, // 0: mapreduce.v1.RegisterWorkerRequest.worker:type_name -> mapreduce.v1.WorkerInfo
-	27, // 1: mapreduce.v1.RegisterWorkerResponse.heartbeat_interval:type_name -> google.protobuf.Duration
+	29, // 0: mapreduce.v1.RegisterWorkerRequest.worker:type_name -> mapreduce.v1.WorkerInfo
+	30, // 1: mapreduce.v1.RegisterWorkerResponse.heartbeat_interval:type_name -> google.protobuf.Duration
 	5,  // 2: mapreduce.v1.RequestTaskResponse.map_task:type_name -> mapreduce.v1.MapTask
 	6,  // 3: mapreduce.v1.RequestTaskResponse.reduce_task:type_name -> mapreduce.v1.ReduceTask
 	7,  // 4: mapreduce.v1.RequestTaskResponse.wait:type_name -> mapreduce.v1.WaitInstruction
 	8,  // 5: mapreduce.v1.RequestTaskResponse.shutdown:type_name -> mapreduce.v1.ShutdownInstruction
-	28, // 6: mapreduce.v1.MapTask.attempt:type_name -> mapreduce.v1.TaskAttemptId
-	29, // 7: mapreduce.v1.MapTask.job:type_name -> mapreduce.v1.JobSpec
-	30, // 8: mapreduce.v1.MapTask.split:type_name -> mapreduce.v1.InputSplit
-	28, // 9: mapreduce.v1.ReduceTask.attempt:type_name -> mapreduce.v1.TaskAttemptId
-	29, // 10: mapreduce.v1.ReduceTask.job:type_name -> mapreduce.v1.JobSpec
-	31, // 11: mapreduce.v1.ReduceTask.sources:type_name -> mapreduce.v1.PartitionLocation
-	27, // 12: mapreduce.v1.WaitInstruction.retry_after:type_name -> google.protobuf.Duration
-	28, // 13: mapreduce.v1.ReportTaskRequest.attempt:type_name -> mapreduce.v1.TaskAttemptId
+	31, // 6: mapreduce.v1.MapTask.attempt:type_name -> mapreduce.v1.TaskAttemptId
+	32, // 7: mapreduce.v1.MapTask.job:type_name -> mapreduce.v1.JobSpec
+	33, // 8: mapreduce.v1.MapTask.split:type_name -> mapreduce.v1.InputSplit
+	31, // 9: mapreduce.v1.ReduceTask.attempt:type_name -> mapreduce.v1.TaskAttemptId
+	32, // 10: mapreduce.v1.ReduceTask.job:type_name -> mapreduce.v1.JobSpec
+	34, // 11: mapreduce.v1.ReduceTask.sources:type_name -> mapreduce.v1.PartitionLocation
+	30, // 12: mapreduce.v1.WaitInstruction.retry_after:type_name -> google.protobuf.Duration
+	31, // 13: mapreduce.v1.ReportTaskRequest.attempt:type_name -> mapreduce.v1.TaskAttemptId
 	10, // 14: mapreduce.v1.ReportTaskRequest.success:type_name -> mapreduce.v1.TaskSuccess
 	11, // 15: mapreduce.v1.ReportTaskRequest.failure:type_name -> mapreduce.v1.TaskFailure
-	31, // 16: mapreduce.v1.TaskSuccess.outputs:type_name -> mapreduce.v1.PartitionLocation
-	32, // 17: mapreduce.v1.TaskSuccess.counters:type_name -> mapreduce.v1.Counters
-	31, // 18: mapreduce.v1.TaskFailure.lost_output:type_name -> mapreduce.v1.PartitionLocation
+	34, // 16: mapreduce.v1.TaskSuccess.outputs:type_name -> mapreduce.v1.PartitionLocation
+	35, // 17: mapreduce.v1.TaskSuccess.counters:type_name -> mapreduce.v1.Counters
+	34, // 18: mapreduce.v1.TaskFailure.lost_output:type_name -> mapreduce.v1.PartitionLocation
 	14, // 19: mapreduce.v1.HeartbeatRequest.running:type_name -> mapreduce.v1.TaskProgress
-	28, // 20: mapreduce.v1.TaskProgress.attempt:type_name -> mapreduce.v1.TaskAttemptId
-	28, // 21: mapreduce.v1.HeartbeatResponse.cancel:type_name -> mapreduce.v1.TaskAttemptId
+	31, // 20: mapreduce.v1.TaskProgress.attempt:type_name -> mapreduce.v1.TaskAttemptId
+	31, // 21: mapreduce.v1.HeartbeatResponse.cancel:type_name -> mapreduce.v1.TaskAttemptId
 	16, // 22: mapreduce.v1.HeartbeatResponse.active_jobs:type_name -> mapreduce.v1.ActiveJobs
-	29, // 23: mapreduce.v1.SubmitJobRequest.job:type_name -> mapreduce.v1.JobSpec
+	32, // 23: mapreduce.v1.SubmitJobRequest.job:type_name -> mapreduce.v1.JobSpec
 	0,  // 24: mapreduce.v1.GetJobStatusResponse.state:type_name -> mapreduce.v1.JobState
-	32, // 25: mapreduce.v1.GetJobStatusResponse.counters:type_name -> mapreduce.v1.Counters
-	33, // 26: mapreduce.v1.GetJobStatusResponse.submitted_at:type_name -> google.protobuf.Timestamp
-	33, // 27: mapreduce.v1.GetJobStatusResponse.finished_at:type_name -> google.protobuf.Timestamp
+	35, // 25: mapreduce.v1.GetJobStatusResponse.counters:type_name -> mapreduce.v1.Counters
+	36, // 26: mapreduce.v1.GetJobStatusResponse.submitted_at:type_name -> google.protobuf.Timestamp
+	36, // 27: mapreduce.v1.GetJobStatusResponse.finished_at:type_name -> google.protobuf.Timestamp
 	20, // 28: mapreduce.v1.CancelJobResponse.status:type_name -> mapreduce.v1.GetJobStatusResponse
 	25, // 29: mapreduce.v1.ListJobsResponse.jobs:type_name -> mapreduce.v1.JobSummary
 	20, // 30: mapreduce.v1.JobSummary.status:type_name -> mapreduce.v1.GetJobStatusResponse
-	1,  // 31: mapreduce.v1.CoordinatorService.RegisterWorker:input_type -> mapreduce.v1.RegisterWorkerRequest
-	3,  // 32: mapreduce.v1.CoordinatorService.RequestTask:input_type -> mapreduce.v1.RequestTaskRequest
-	9,  // 33: mapreduce.v1.CoordinatorService.ReportTask:input_type -> mapreduce.v1.ReportTaskRequest
-	13, // 34: mapreduce.v1.CoordinatorService.Heartbeat:input_type -> mapreduce.v1.HeartbeatRequest
-	17, // 35: mapreduce.v1.CoordinatorService.SubmitJob:input_type -> mapreduce.v1.SubmitJobRequest
-	19, // 36: mapreduce.v1.CoordinatorService.GetJobStatus:input_type -> mapreduce.v1.GetJobStatusRequest
-	21, // 37: mapreduce.v1.CoordinatorService.CancelJob:input_type -> mapreduce.v1.CancelJobRequest
-	23, // 38: mapreduce.v1.CoordinatorService.ListJobs:input_type -> mapreduce.v1.ListJobsRequest
-	2,  // 39: mapreduce.v1.CoordinatorService.RegisterWorker:output_type -> mapreduce.v1.RegisterWorkerResponse
-	4,  // 40: mapreduce.v1.CoordinatorService.RequestTask:output_type -> mapreduce.v1.RequestTaskResponse
-	12, // 41: mapreduce.v1.CoordinatorService.ReportTask:output_type -> mapreduce.v1.ReportTaskResponse
-	15, // 42: mapreduce.v1.CoordinatorService.Heartbeat:output_type -> mapreduce.v1.HeartbeatResponse
-	18, // 43: mapreduce.v1.CoordinatorService.SubmitJob:output_type -> mapreduce.v1.SubmitJobResponse
-	20, // 44: mapreduce.v1.CoordinatorService.GetJobStatus:output_type -> mapreduce.v1.GetJobStatusResponse
-	22, // 45: mapreduce.v1.CoordinatorService.CancelJob:output_type -> mapreduce.v1.CancelJobResponse
-	24, // 46: mapreduce.v1.CoordinatorService.ListJobs:output_type -> mapreduce.v1.ListJobsResponse
-	39, // [39:47] is the sub-list for method output_type
-	31, // [31:39] is the sub-list for method input_type
-	31, // [31:31] is the sub-list for extension type_name
-	31, // [31:31] is the sub-list for extension extendee
-	0,  // [0:31] is the sub-list for field type_name
+	28, // 31: mapreduce.v1.GetJobAttemptsResponse.attempts:type_name -> mapreduce.v1.JobAttempt
+	37, // 32: mapreduce.v1.JobAttempt.kind:type_name -> mapreduce.v1.TaskKind
+	36, // 33: mapreduce.v1.JobAttempt.started_at:type_name -> google.protobuf.Timestamp
+	36, // 34: mapreduce.v1.JobAttempt.ended_at:type_name -> google.protobuf.Timestamp
+	1,  // 35: mapreduce.v1.CoordinatorService.RegisterWorker:input_type -> mapreduce.v1.RegisterWorkerRequest
+	3,  // 36: mapreduce.v1.CoordinatorService.RequestTask:input_type -> mapreduce.v1.RequestTaskRequest
+	9,  // 37: mapreduce.v1.CoordinatorService.ReportTask:input_type -> mapreduce.v1.ReportTaskRequest
+	13, // 38: mapreduce.v1.CoordinatorService.Heartbeat:input_type -> mapreduce.v1.HeartbeatRequest
+	17, // 39: mapreduce.v1.CoordinatorService.SubmitJob:input_type -> mapreduce.v1.SubmitJobRequest
+	19, // 40: mapreduce.v1.CoordinatorService.GetJobStatus:input_type -> mapreduce.v1.GetJobStatusRequest
+	21, // 41: mapreduce.v1.CoordinatorService.CancelJob:input_type -> mapreduce.v1.CancelJobRequest
+	23, // 42: mapreduce.v1.CoordinatorService.ListJobs:input_type -> mapreduce.v1.ListJobsRequest
+	26, // 43: mapreduce.v1.CoordinatorService.GetJobAttempts:input_type -> mapreduce.v1.GetJobAttemptsRequest
+	2,  // 44: mapreduce.v1.CoordinatorService.RegisterWorker:output_type -> mapreduce.v1.RegisterWorkerResponse
+	4,  // 45: mapreduce.v1.CoordinatorService.RequestTask:output_type -> mapreduce.v1.RequestTaskResponse
+	12, // 46: mapreduce.v1.CoordinatorService.ReportTask:output_type -> mapreduce.v1.ReportTaskResponse
+	15, // 47: mapreduce.v1.CoordinatorService.Heartbeat:output_type -> mapreduce.v1.HeartbeatResponse
+	18, // 48: mapreduce.v1.CoordinatorService.SubmitJob:output_type -> mapreduce.v1.SubmitJobResponse
+	20, // 49: mapreduce.v1.CoordinatorService.GetJobStatus:output_type -> mapreduce.v1.GetJobStatusResponse
+	22, // 50: mapreduce.v1.CoordinatorService.CancelJob:output_type -> mapreduce.v1.CancelJobResponse
+	24, // 51: mapreduce.v1.CoordinatorService.ListJobs:output_type -> mapreduce.v1.ListJobsResponse
+	27, // 52: mapreduce.v1.CoordinatorService.GetJobAttempts:output_type -> mapreduce.v1.GetJobAttemptsResponse
+	44, // [44:53] is the sub-list for method output_type
+	35, // [35:44] is the sub-list for method input_type
+	35, // [35:35] is the sub-list for extension type_name
+	35, // [35:35] is the sub-list for extension extendee
+	0,  // [0:35] is the sub-list for field type_name
 }
 
 func init() { file_mapreduce_v1_coordinator_proto_init() }
@@ -1903,7 +2167,7 @@ func file_mapreduce_v1_coordinator_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_mapreduce_v1_coordinator_proto_rawDesc), len(file_mapreduce_v1_coordinator_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   25,
+			NumMessages:   28,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

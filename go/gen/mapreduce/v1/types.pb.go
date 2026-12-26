@@ -583,7 +583,10 @@ type JobSpec struct {
 	// 0029). It takes the place of program_source, and program must then end in
 	// ".py". So a coordinator or worker from before this field sees a program
 	// that it does not know, and never takes the file for Go.
-	PythonSource  string `protobuf:"bytes,17,opt,name=python_source,json=pythonSource,proto3" json:"python_source,omitempty"`
+	PythonSource string `protobuf:"bytes,17,opt,name=python_source,json=pythonSource,proto3" json:"python_source,omitempty"`
+	// Jobs with a higher priority get workers first. Those with the same one
+	// share them equally (ADR 0030).
+	Priority      int32 `protobuf:"varint,18,opt,name=priority,proto3" json:"priority,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -735,6 +738,13 @@ func (x *JobSpec) GetPythonSource() string {
 		return x.PythonSource
 	}
 	return ""
+}
+
+func (x *JobSpec) GetPriority() int32 {
+	if x != nil {
+		return x.Priority
+	}
+	return 0
 }
 
 // Identity and capabilities of a worker.
@@ -925,7 +935,7 @@ const file_mapreduce_v1_types_proto_rawDesc = "" +
 	"\x06values\x18\x01 \x03(\v2\".mapreduce.v1.Counters.ValuesEntryR\x06values\x1a9\n" +
 	"\vValuesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\xd3\x05\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\xef\x05\n" +
 	"\aJobSpec\x12\x18\n" +
 	"\aprogram\x18\x01 \x01(\tR\aprogram\x12\x16\n" +
 	"\x06inputs\x18\x02 \x03(\tR\x06inputs\x12\x16\n" +
@@ -944,7 +954,8 @@ const file_mapreduce_v1_types_proto_rawDesc = "" +
 	"\x0eprogram_source\x18\x0e \x01(\tR\rprogramSource\x12\"\n" +
 	"\rnum_map_tasks\x18\x0f \x01(\rR\vnumMapTasks\x12\x18\n" +
 	"\ashuffle\x18\x10 \x01(\tR\ashuffle\x12#\n" +
-	"\rpython_source\x18\x11 \x01(\tR\fpythonSource\x1a9\n" +
+	"\rpython_source\x18\x11 \x01(\tR\fpythonSource\x12\x1a\n" +
+	"\bpriority\x18\x12 \x01(\x05R\bpriority\x1a9\n" +
 	"\vParamsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\x16\n" +

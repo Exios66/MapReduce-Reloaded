@@ -1,11 +1,12 @@
 // Command coordinator serves the coordinator ("master", §3.2) of a cluster.
 //
-//	coordinator [-addr :7070] [-http :8080] [-data-dir dir] [-keep-jobs n] [-log-format text|json] [-log-level debug|info|warn|error]
+//	coordinator [-addr :7070] [-http :8080] [-api] [-data-dir dir] [-keep-jobs n] [-log-format text|json] [-log-level debug|info|warn|error]
 //
 // It runs until interrupted, then tells workers to exit. With -data-dir it
-// logs every decision there, and a restarted coordinator resumes its job
+// logs every decision there, and a restarted coordinator resumes its jobs
 // from that log (§3.3). With -http it serves a status page and Prometheus
-// metrics (§4.8). It keeps the -keep-jobs most recent ended jobs for
+// metrics (§4.8), and with -api also the job API there (ADR 0030), to
+// anyone who can reach that address (ADR 0018). It keeps the -keep-jobs most recent ended jobs for
 // mr status and forgets older ones.
 package main
 
@@ -16,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -31,6 +33,7 @@ import (
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	"github.com/exios66/mapreduce-reloaded/go/internal/coordinator"
 	"github.com/exios66/mapreduce-reloaded/go/internal/logs"
+	"github.com/exios66/mapreduce-reloaded/go/internal/restapi"
 	"github.com/exios66/mapreduce-reloaded/go/internal/rpcguard"
 	"github.com/exios66/mapreduce-reloaded/go/internal/statusweb"
 )
@@ -39,7 +42,7 @@ import (
 type options struct {
 	addr, httpAddr, dataDir, logFormat, logLevel string
 	speculation                                  string
-	backups                                      bool
+	backups, api                                 bool
 	keepJobs, maxTaskFailures                    int
 }
 
@@ -80,7 +83,8 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	fs.SetOutput(stderr)
 	fs.StringVar(&o.addr, "addr", ":7070", "address to listen on")
 	fs.StringVar(&o.httpAddr, "http", ":8080", "address of the status page and /metrics (empty: none)")
-	fs.StringVar(&o.dataDir, "data-dir", "", "directory for the write-ahead log (default: none, so a restart loses the job)")
+	fs.BoolVar(&o.api, "api", false, "serve the job API (proto/openapi.json) at the -http address, without authentication")
+	fs.StringVar(&o.dataDir, "data-dir", "", "directory for the write-ahead log (default: none, so a restart loses the jobs)")
 	fs.BoolVar(&o.backups, "backups", true, "run backup attempts of the last tasks of each phase")
 	fs.StringVar(&o.speculation, "speculation", "", "how backup attempts start: paper (the paper's rule, §3.6), late (LATE, Zaharia et al. 2008) or off (default: paper, or off with -backups=false)")
 	fs.IntVar(&o.keepJobs, "keep-jobs", 100, "ended jobs to keep for mr status; older ones are forgotten (0: all)")
@@ -97,12 +101,16 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	if err == nil && !o.backups && (o.speculation == coordinator.SpeculationPaper || o.speculation == coordinator.SpeculationLate) {
 		err = fmt.Errorf("-backups=false conflicts with -speculation=%s; use -speculation=off", o.speculation)
 	}
+	if err == nil && o.api && o.httpAddr == "" {
+		err = errors.New("-api needs -http")
+	}
 	if err == nil && o.keepJobs < 0 {
 		err = fmt.Errorf("-keep-jobs is %d; it must be 0 (all) or more", o.keepJobs)
 	}
-	if err == nil && o.maxTaskFailures != 0 && o.maxTaskFailures <= coordinator.SkipAfter {
-		// Skipping a bad record takes SkipAfter crashes, then one more attempt.
-		err = fmt.Errorf("-max-task-failures is %d; it must be 0 (no limit) or more than %d", o.maxTaskFailures, coordinator.SkipAfter)
+	if err == nil && o.maxTaskFailures != 0 && (o.maxTaskFailures <= coordinator.SkipAfter || o.maxTaskFailures > math.MaxUint32) {
+		// Skipping a bad record takes SkipAfter crashes, then one more
+		// attempt. A job's record in the log has 32 bits for the limit.
+		err = fmt.Errorf("-max-task-failures is %d; it must be 0 (no limit) or more than %d, and at most %d", o.maxTaskFailures, coordinator.SkipAfter, uint32(math.MaxUint32))
 	}
 	return o, err
 }
@@ -122,7 +130,8 @@ func config(o options) coordinator.Config {
 
 // run serves coordinator RPCs at o.addr until ctx is done, then tells
 // workers to exit. A nonempty o.dataDir enables log recovery and
-// persistence; a nonempty o.httpAddr enables the status page and metrics.
+// persistence; a nonempty o.httpAddr enables the status page and metrics,
+// and with o.api the job API.
 // Without o.dataDir, worker and job IDs include a prefix derived from the
 // current time.
 // If listening is not nil, run calls it with the RPC and HTTP addresses
@@ -170,7 +179,12 @@ func run(ctx context.Context, o options, listening func(rpc, status net.Addr)) (
 			return err
 		}
 		statusAddr = hl.Addr()
-		status = &http.Server{Handler: statusweb.Handler(srv), ReadHeaderTimeout: 5 * time.Second}
+		mux := http.NewServeMux()
+		mux.Handle("/", statusweb.Handler(srv))
+		if o.api {
+			mux.Handle("/api/", restapi.Handler(srv))
+		}
+		status = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second}
 		go func() {
 			if err := status.Serve(hl); !errors.Is(err, http.ErrServerClosed) {
 				slog.Error("status page", "err", err)

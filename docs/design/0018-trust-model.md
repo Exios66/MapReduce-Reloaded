@@ -27,6 +27,10 @@ containers and a client on one VM. Under Compose:
 - workers and the coordinator talk over the Compose network, which only the
   containers on it share.
 
+`coordinator -api` also accepts jobs over HTTP at the `-http` address, for
+anyone who can reach it ([ADR 0030](0030-job-service.md)). It is off unless
+asked for, and Compose, which asks, publishes that port on `127.0.0.1` too.
+
 Outside Compose, `coordinator -addr` (`:7070`) and `worker -listen`
 (`:7071`, which serves map output) default to all interfaces. Do not run
 either on a network with callers you do not trust; bind them to a private

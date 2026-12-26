@@ -423,11 +423,13 @@ func TestSubmitJobFile(t *testing.T) {
 	for _, tc := range []struct {
 		args                    []string
 		program, source, python string
+		priority                int32
 	}{
-		{[]string{exampleJob}, "wordcount.go", string(src), ""},
-		{[]string{"../../../examples/wordcount.py"}, "wordcount.py", "", string(py)},
-		{[]string{"-udf", "python", unnamed}, "wordcount.py", "", string(py)},
-		{[]string{"-udf", "go", "../../../examples/wordcount.py"}, "wordcount.py", string(py), ""}, // for the coordinator to refuse
+		{[]string{exampleJob}, "wordcount.go", string(src), "", 0},
+		{[]string{"../../../examples/wordcount.py"}, "wordcount.py", "", string(py), 0},
+		{[]string{"-udf", "python", unnamed}, "wordcount.py", "", string(py), 0},
+		{[]string{"-udf", "go", "../../../examples/wordcount.py"}, "wordcount.py", string(py), "", 0}, // for the coordinator to refuse
+		{[]string{"-priority", "-3", "wordcount"}, "wordcount", "", "", -3},
 	} {
 		args := append([]string{"submit", "-coordinator", lis.Addr().String()}, tc.args...)
 		args = append(args, filepath.Join(t.TempDir(), "out"), raven)
@@ -437,6 +439,9 @@ func TestSubmitJobFile(t *testing.T) {
 		spec := <-c.specs
 		if spec.GetProgram() != tc.program || spec.GetProgramSource() != tc.source || spec.GetPythonSource() != tc.python {
 			t.Errorf("%v: sent program %q with %d bytes of Go and %d of Python", tc.args, spec.GetProgram(), len(spec.GetProgramSource()), len(spec.GetPythonSource()))
+		}
+		if spec.GetPriority() != tc.priority {
+			t.Errorf("%v: sent priority %d, want %d", tc.args, spec.GetPriority(), tc.priority)
 		}
 	}
 	err = run([]string{"submit", "-udf", "ruby", "x.rb", "out", raven}, io.Discard, io.Discard)
@@ -747,7 +752,7 @@ func TestCancelAndList(t *testing.T) {
 	for len(srv.Status().Jobs) == 0 {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if got, err := mr("list"); err != nil || got != "job-1\tMAPPING\tmap 0/1\treduce 0/2\twordcount\tfile://"+out+"\n" {
+	if got, err := mr("list"); err != nil || got != "job-1\tPENDING\tmap 0/1\treduce 0/2\twordcount\tfile://"+out+"\n" {
 		t.Errorf("list printed %q, %v", got, err)
 	}
 	if got, err := mr("cancel", "job-1"); err != nil || !strings.HasPrefix(got, "job-1\tCANCELLED\n") {
@@ -761,6 +766,51 @@ func TestCancelAndList(t *testing.T) {
 	}
 	if got, err := mr("list"); err != nil || !strings.HasPrefix(got, "job-1\tCANCELLED\t") {
 		t.Errorf("list printed %q, %v", got, err)
+	}
+}
+
+// mr logs prints the attempts that failed or logged something.
+func TestLogs(t *testing.T) {
+	srv, addr := serveCoordinator(t, coordinator.Config{})
+	ctx := context.Background()
+	sub, err := srv.SubmitJob(ctx, &pb.SubmitJobRequest{Job: &pb.JobSpec{
+		Program: "wordcount", Inputs: []string{raven}, Output: t.TempDir(), NumReduceTasks: 1,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, _ := srv.RegisterWorker(ctx, &pb.RegisterWorkerRequest{Worker: &pb.WorkerInfo{}})
+	attempt := func(req *pb.ReportTaskRequest) {
+		t.Helper()
+		task, err := srv.RequestTask(ctx, &pb.RequestTaskRequest{WorkerId: reg.GetWorkerId()})
+		if err != nil || req == nil {
+			return
+		}
+		if req.Attempt = task.GetMapTask().GetAttempt(); req.Attempt == nil {
+			req.Attempt = task.GetReduceTask().GetAttempt()
+		}
+		req.WorkerId = reg.GetWorkerId()
+		if _, err := srv.ReportTask(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := &pb.ReportTaskRequest_Success{Success: &pb.TaskSuccess{Outputs: []*pb.PartitionLocation{{WorkerAddress: "w:1"}}}}
+	attempt(&pb.ReportTaskRequest{Log: "one\ntwo\n", Outcome: &pb.ReportTaskRequest_Failure{Failure: &pb.TaskFailure{Message: "boom\nat x"}}})
+	attempt(&pb.ReportTaskRequest{Outcome: done})
+	attempt(nil)
+
+	var stdout, stderr strings.Builder
+	if err := run([]string{"logs", "-coordinator", addr, sub.GetJobId()}, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if got := regexp.MustCompile(`\d+\.\d{3} s`).ReplaceAllString(stdout.String(), "N s"); got != "== map-0.0 on w1: failed after N s\nerror: boom\nat x\none\ntwo\n" {
+		t.Errorf("printed %q", got)
+	}
+	if got := stderr.String(); got != "mr: 2 of 3 attempts have no error and no log\n" {
+		t.Errorf("said %q", got)
+	}
+	if err := run([]string{"logs", "-coordinator", addr, "job-9"}, io.Discard, io.Discard); status.Code(err) != codes.NotFound {
+		t.Errorf("an unknown job: %v", err)
 	}
 }
 

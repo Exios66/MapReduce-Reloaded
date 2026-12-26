@@ -59,11 +59,11 @@ volumes.
 | Fault tolerance | Worker loss (tasks re-run elsewhere), coordinator crash (write-ahead log replay), backup tasks for stragglers, bad-record skipping, disk-full pause |
 | Storage | The host's shared `data/` directory, or an S3-compatible store; commit-on-object-storage |
 | Data | Text and key/value formats; zstd and Snappy for intermediate and output data |
-| Jobs | A job is one Go or Python file; nothing to compile or upload |
-| Operations | Status page, Prometheus metrics, Grafana dashboard, chaos test with seeded worker kills and coordinator crashes |
+| Jobs | A job is one Go or Python file; nothing to compile or upload. Several jobs run at once and share the workers by priority ([job service](docs/explainers/27-job-service.md)) |
+| Operations | A job API over HTTP with a Python client, status page, Prometheus metrics, Grafana dashboard, chaos test with seeded worker kills and coordinator crashes |
 | Languages | Go cluster; Python reference implementation, with a coordinator and a worker that mix with the Go ones and run the same job files ([interoperability](docs/interop.md)); the same bytes for the same uncompressed job |
 
-Phases 0–4 and 7, and the first part of Phase 6 (#41, #42, #43 and LATE speculation, #284), are done. In Phase 5, Python has a
+Phases 0–4 and 7, and the first part of Phase 6 (#41, #42, #43, #52 and LATE speculation, #284), are done. In Phase 5, Python has a
 coordinator and a worker, tested in every mix with the Go ones and with job
 files in both languages (`make py-e2e`). See the [roadmap](docs/roadmap.md)
 and the [final report](docs/report.md).
@@ -186,16 +186,17 @@ table, the raw CSVs, the machine and the commands are in
 The coordinator splits the input and hands tasks to workers that ask for
 them; map output stays on the worker that made it, and reducers fetch it
 from there. With `-data-dir` (as the Compose cluster sets it) every decision
-is logged before the reply, so a restarted coordinator resumes the job.
+is logged before the reply, so a restarted coordinator resumes its jobs.
 [Design](design.md) follows one job end to end.
 
 ## The `mr` command
 
 ```text
 mr run -local [-python path] [job flags] <program | job.go | job.py> <output-dir> <inputs>
-mr submit [-coordinator addr] [-max-skipped N] [-shuffle worker|storage] [-wait] [job flags] <program | job.go | job.py> <output-dir> <inputs>
+mr submit [-coordinator addr] [-max-skipped N] [-priority N] [-shuffle worker|storage] [-wait] [job flags] <program | job.go | job.py> <output-dir> <inputs>
 mr status [-coordinator addr] <job-id>
 mr cancel [-coordinator addr] <job-id>
+mr logs [-coordinator addr] <job-id>
 mr list [-coordinator addr]
 mr upload <local files, dirs or globs...> </data/dir>
 mr cat </data/output-dir>
@@ -207,13 +208,16 @@ mr cat </data/output-dir>
 | `-r R` | Number of reduce tasks and output files. Default: 2 per worker |
 | `-wait` | Wait for the job and print its status and counters |
 | `-shuffle storage` | Keep map output with the job's output instead of on the worker that made it, so a lost worker costs no finished map task ([ADR 0026](docs/design/0026-durable-shuffle.md)). Default: `worker` |
+| `-priority N` | Jobs with a higher priority get workers first; those with the same one share them equally ([ADR 0030](docs/design/0030-job-service.md)). Default: 0 |
 | `-udf go\|python` | The job file's language, if its name does not end in `.go` or `.py` |
 | `-python PATH` | The Python that `mr run -local` runs a Python job file with. It needs the `mapreduce_reloaded` package, as the one `make venv` creates in `python/.venv` has. Default: `python3` |
 | `-combiner=false` | Do not run the job's `Combine` |
 | `-param name=value` | A parameter for the job's code; repeatable |
 
-`mr list` prints one line per job the coordinator still knows, and
-`mr cancel` stops a running one, so that the next can start.
+`mr list` prints one line per job the coordinator still knows,
+`mr cancel` stops a running one, and `mr logs` prints the errors of a job's
+attempts and the last lines its code logged. The coordinator also takes jobs
+over HTTP ([job service](docs/explainers/27-job-service.md)).
 
 Inputs are files or quoted globs, or `s3://` URIs on a cluster with an
 object store. `-input-format text|kv`, `-output-format text|kv` and

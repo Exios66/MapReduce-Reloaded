@@ -4,7 +4,8 @@ writes them, mirroring go/internal/logs."""
 import json
 import logging
 import sys
-from datetime import datetime
+import threading
+from datetime import UTC, datetime
 
 # The values of the -log-format and -log-level flags.
 FORMATS = ("text", "json")
@@ -70,3 +71,46 @@ def setup_logs(fmt: str, stream=None, level: str = "info"):
     root = logging.getLogger("mapreduce_reloaded")
     root.handlers[:] = [h]
     root.setLevel(LEVELS[level])
+
+
+class Tail(logging.Handler):
+    """Keeps the last lines logged through its logger, at most size bytes of
+    them, as go/internal/logs.Tail."""
+
+    def __init__(self, size: int):
+        super().__init__()
+        self._size, self._bytes, self._guard = size, bytearray(), threading.Lock()
+
+    def logger(self, base: logging.Logger) -> logging.Logger:
+        """Returns a logger that writes to base and to this. The tail holds no
+        records that base drops for their level."""
+        log = logging.Logger(base.name)
+        log.parent = base
+        log.addHandler(self)
+        return log
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Adds the record's time, level and message, with any traceback."""
+        try:
+            text = self.format(record)
+        except Exception:  # a bad logging call must not fail the user's code
+            self.handleError(record)
+            return
+        at = datetime.fromtimestamp(record.created, UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
+        level = _LEVELS.get(record.levelname, record.levelname)
+        line = f"{at}Z {level} {text}\n".encode(errors="replace")
+        with self._guard:
+            self._bytes += line
+            if len(self._bytes) > 2 * self._size:  # not on every line
+                # With the byte before, which text looks at.
+                del self._bytes[: -self._size - 1]
+
+    def text(self) -> str:
+        """Returns the last lines, from the start of one unless it alone is
+        longer than size."""
+        with self._guard:
+            if len(self._bytes) <= self._size:
+                return self._bytes.decode()
+            cut = bytes(self._bytes[-self._size - 1 :])
+        i = cut.find(b"\n")
+        return cut[i + 1 if i < len(cut) - 1 else 1 :].decode(errors="ignore")

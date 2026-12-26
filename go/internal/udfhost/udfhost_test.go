@@ -19,6 +19,7 @@ import (
 
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	"github.com/exios66/mapreduce-reloaded/go/internal/extsort"
+	"github.com/exios66/mapreduce-reloaded/go/internal/logs"
 	"github.com/exios66/mapreduce-reloaded/go/pkg/api"
 )
 
@@ -483,12 +484,12 @@ func TestLongLines(t *testing.T) {
 		strings.Repeat("\xff", 2*tailBytes+1),
 	} {
 		var got strings.Builder
-		l := &lineLogger{log: slog.New(&logHandler{add: func(_, m string) {
+		l := &lineLogger{log: slog.New(logs.Lines(func(context.Context, slog.Level) bool { return true }, func(_ time.Time, _ slog.Level, m string) {
 			got.WriteString(strings.TrimSuffix(m, " stream=stderr"))
 			if len(m) > 2*tailBytes || strings.HasPrefix(line, "€") && !utf8.ValidString(m) {
 				t.Errorf("a part of %d bytes: %q", len(m), m)
 			}
-		}})}
+		}))}
 		for i := range len(line) {
 			_, _ = l.Write([]byte{line[i]})
 		}

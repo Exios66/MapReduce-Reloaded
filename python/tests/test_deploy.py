@@ -194,6 +194,7 @@ def test_backups_override_keeps_recovery_enabled(docker_compose):
     )
     command = json.loads(result.stdout)["services"]["coordinator"]["command"]
     assert "-backups=false" in command
+    assert "-api" in command
     assert command[command.index("-data-dir") + 1] == "/out/wal"
 
 
@@ -215,6 +216,7 @@ def test_speculation_override_keeps_recovery_enabled(docker_compose):
     )
     command = json.loads(result.stdout)["services"]["coordinator"]["command"]
     assert "-speculation=late" in command
+    assert "-api" in command
     assert "-backups=false" not in command
     assert command[command.index("-data-dir") + 1] == "/out/wal"
 
@@ -301,6 +303,14 @@ def test_python_udf_override_runs_python_on_go_workers(docker_compose):
     assert [*py["entrypoint"], *py["command"]] == [*go["command"], "-python", "python"]
     for key in ("deploy", "mem_limit", "cpus", "volumes", "logging", "environment", "networks"):
         assert py[key] == go[key], key
+
+
+def test_the_job_api_is_published_on_loopback_only():
+    """The API has no authentication (ADR 0018, ADR 0030)."""
+    coordinator = load(COMPOSE)["services"]["coordinator"]
+    assert "-api" in coordinator["command"]
+    assert coordinator["ports"]
+    assert all(p.startswith("127.0.0.1:") for p in coordinator["ports"])
 
 
 def test_promtool_config():

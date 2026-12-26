@@ -43,8 +43,10 @@ It also checks that:
   language in a mixed cluster;
 - a record that crashes a job file is named and skipped, whichever language's
   worker runs it;
+- two jobs at once both give the right output and share the workers fairly
+  ([ADR 0030](design/0030-job-service.md));
 - a coordinator killed mid-job can be replaced by the other kind on the same
-  `-data-dir`, which finishes the job from the first one's log.
+  `-data-dir`, which finishes one job, or two, from the first one's log.
 
 `python/tests/test_coordinator_e2e.py` runs the Go end-to-end scenarios
 against the Python coordinator with Go workers

@@ -30,16 +30,18 @@ class LogRecord(_message.Message):
     def __init__(self, job_submitted: _Optional[_Union[JobSubmitted, _Mapping]] = ..., task_assigned: _Optional[_Union[TaskAssigned, _Mapping]] = ..., task_reported: _Optional[_Union[_coordinator_pb2.ReportTaskRequest, _Mapping]] = ..., worker_lost: _Optional[_Union[WorkerLost, _Mapping]] = ..., restarted: _Optional[_Union[Restarted, _Mapping]] = ..., job_cancelled: _Optional[_Union[JobCancelled, _Mapping]] = ..., at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
 
 class JobSubmitted(_message.Message):
-    __slots__ = ("job_id", "job", "splits", "rules")
+    __slots__ = ("job_id", "job", "splits", "rules", "max_task_failures")
     JOB_ID_FIELD_NUMBER: _ClassVar[int]
     JOB_FIELD_NUMBER: _ClassVar[int]
     SPLITS_FIELD_NUMBER: _ClassVar[int]
     RULES_FIELD_NUMBER: _ClassVar[int]
+    MAX_TASK_FAILURES_FIELD_NUMBER: _ClassVar[int]
     job_id: str
     job: _types_pb2.JobSpec
     splits: _containers.RepeatedCompositeFieldContainer[_types_pb2.InputSplit]
     rules: int
-    def __init__(self, job_id: _Optional[str] = ..., job: _Optional[_Union[_types_pb2.JobSpec, _Mapping]] = ..., splits: _Optional[_Iterable[_Union[_types_pb2.InputSplit, _Mapping]]] = ..., rules: _Optional[int] = ...) -> None: ...
+    max_task_failures: int
+    def __init__(self, job_id: _Optional[str] = ..., job: _Optional[_Union[_types_pb2.JobSpec, _Mapping]] = ..., splits: _Optional[_Iterable[_Union[_types_pb2.InputSplit, _Mapping]]] = ..., rules: _Optional[int] = ..., max_task_failures: _Optional[int] = ...) -> None: ...
 
 class TaskAssigned(_message.Message):
     __slots__ = ("attempt", "worker_id", "locality")

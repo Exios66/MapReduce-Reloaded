@@ -28,7 +28,7 @@ from mapreduce_reloaded.gen.mapreduce.v1 import (
     shuffle_pb2,
     types_pb2,
 )
-from mapreduce_reloaded.logs import attrs
+from mapreduce_reloaded.logs import Tail, attrs
 from mapreduce_reloaded.scope import Cancelled, Scope
 from mapreduce_reloaded.worker.disk import PRUNE_SLACK, free_bytes, prune
 from mapreduce_reloaded.worker.metrics import Stats
@@ -40,9 +40,14 @@ _log = logging.getLogger("mapreduce_reloaded.worker")
 # understands, and before registering again, in seconds.
 DEFAULT_WAIT = 1.0
 
+# How much of what an attempt's user code logs, in bytes, its report carries
+# to the coordinator: the end of it, for mr logs.
+MAX_LOG = 4 << 10
+
 # gRPC refuses a report over 4 MiB, and user code may put its data in one: the
-# most bytes of a report, and characters of an error in it.
-MAX_REPORT = 4 << 20
+# most bytes of a report, before its log and that field's header, and
+# characters of an error in it.
+MAX_REPORT = (4 << 20) - MAX_LOG - 8
 MAX_MESSAGE = 10_000
 
 # What a fetch that fails for good says of the worker that holds the output:
@@ -466,6 +471,8 @@ class _Session:
         name = f"{kind}-{t.index}.{m.attempt.attempt}"
         log = logging.LoggerAdapter(_log, attrs(worker=self._id, job=t.job_id, task=name))
         log.info("task started")
+        tail = Tail(MAX_LOG)
+        user = logging.LoggerAdapter(tail.logger(_log), log.extra)
         report = coordinator_pb2.ReportTaskRequest(worker_id=self._id, attempt=m.attempt)
 
         def check(success: coordinator_pb2.TaskSuccess) -> None:
@@ -484,7 +491,7 @@ class _Session:
         err: BaseException | None = None
         try:
             with self._worker.stats.running(kind):
-                done = run(m, scope, log, self._current.advance, check)
+                done = run(m, scope, user, self._current.advance, check)
                 report.success.CopyFrom(done)
         except BaseException as e:  # user code may raise anything, even SystemExit
             err = e
@@ -500,6 +507,7 @@ class _Session:
         if err is not None:
             log.warning("task failed: %s", _describe(err))
             report.failure.CopyFrom(failure(err))
+        report.log = tail.text()
         return report
 
     def heartbeat(self, interval: float) -> None:

@@ -13,10 +13,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	"github.com/exios66/mapreduce-reloaded/go/internal/extsort"
 	"github.com/exios66/mapreduce-reloaded/go/internal/jobfile"
+	"github.com/exios66/mapreduce-reloaded/go/internal/logs"
 	"github.com/exios66/mapreduce-reloaded/go/pkg/api"
 )
 
@@ -137,7 +139,8 @@ func (s *server) start(m *pb.UdfStart) (*pb.UdfReply, error) {
 	if m.GetAttempt().GetTask().GetKind() == pb.TaskKind_TASK_KIND_REDUCE {
 		s.task.Kind = api.ReduceTask
 	}
-	s.logger = slog.New(&logHandler{add: s.log})
+	all := func(context.Context, slog.Level) bool { return true }
+	s.logger = slog.New(logs.Lines(all, func(_ time.Time, level slog.Level, line string) { s.log(levelName(level), line) }))
 	return s.reply(&pb.UdfReply{Next: &pb.UdfReply_Ready{Ready: &pb.UdfReady{HasCombiner: s.program.Combiner != nil}}}), nil
 }
 
@@ -407,53 +410,15 @@ func (f *sideFile) write(p []byte) error {
 	return nil
 }
 
-// logHandler passes on each record as a level and one line: its message and
-// its attributes, as slog's text handler writes them.
-type logHandler struct {
-	add  func(level, message string)
-	with []func(slog.Handler) slog.Handler
-}
-
-func (h *logHandler) Enabled(context.Context, slog.Level) bool { return true }
-
-func (h *logHandler) Handle(ctx context.Context, r slog.Record) error {
-	var b bytes.Buffer
-	var t slog.Handler = slog.NewTextHandler(&b, &slog.HandlerOptions{
-		Level: slog.Level(-1 << 10),
-		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
-			if len(groups) == 0 && (a.Key == slog.TimeKey || a.Key == slog.LevelKey || a.Key == slog.MessageKey) {
-				return slog.Attr{}
-			}
-			return a
-		},
-	})
-	for _, with := range h.with {
-		t = with(t)
-	}
-	if err := t.Handle(ctx, r); err != nil {
-		return err
-	}
-	level := "debug"
+// levelName is the protocol's name for level, or for the one below it.
+func levelName(level slog.Level) string {
 	switch {
-	case r.Level >= slog.LevelError:
-		level = "error"
-	case r.Level >= slog.LevelWarn:
-		level = "warn"
-	case r.Level >= slog.LevelInfo:
-		level = "info"
+	case level >= slog.LevelError:
+		return "error"
+	case level >= slog.LevelWarn:
+		return "warn"
+	case level >= slog.LevelInfo:
+		return "info"
 	}
-	h.add(level, strings.TrimSpace(r.Message+" "+b.String()))
-	return nil
-}
-
-func (h *logHandler) and(with func(slog.Handler) slog.Handler) slog.Handler {
-	return &logHandler{h.add, append(h.with[:len(h.with):len(h.with)], with)}
-}
-
-func (h *logHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return h.and(func(t slog.Handler) slog.Handler { return t.WithAttrs(attrs) })
-}
-
-func (h *logHandler) WithGroup(name string) slog.Handler {
-	return h.and(func(t slog.Handler) slog.Handler { return t.WithGroup(name) })
+	return "debug"
 }

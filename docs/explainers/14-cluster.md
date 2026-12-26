@@ -63,5 +63,5 @@ one map path (`task.Map`), not just a final answer.
 - A second test runs a program whose map tasks all fail on their first
   attempt; the job still succeeds, with the right counters.
 - Unit tests cover each RPC's edge cases: unknown workers and jobs,
-  duplicate reports, failures, a second job while one runs, and the default
+  duplicate reports, failures, a second job with the same output, and the default
   R of 2 per worker (§3.5).

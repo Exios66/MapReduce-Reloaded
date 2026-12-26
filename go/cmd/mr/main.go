@@ -1,9 +1,10 @@
 // Command mr runs MapReduce jobs, in this process or on a cluster.
 //
 //	mr run -local [-python path] [job flags] <program | job.go | job.py> <output-dir> <inputs>
-//	mr submit [-coordinator addr] [-max-skipped N] [-shuffle worker|storage] [-wait] [job flags] <program | job.go | job.py> <output-dir> <inputs>
+//	mr submit [-coordinator addr] [-max-skipped N] [-priority N] [-shuffle worker|storage] [-wait] [job flags] <program | job.go | job.py> <output-dir> <inputs>
 //	mr status [-coordinator addr] <job-id>
 //	mr cancel [-coordinator addr] <job-id>
+//	mr logs [-coordinator addr] <job-id>
 //	mr list [-coordinator addr]
 //	mr upload <local files, dirs or globs…> </data/dir>
 //	mr cat </data/output-dir>
@@ -13,8 +14,8 @@
 // -combiner=false.
 //
 // program is a registered program name, such as wordcount, or a path ending
-// in .go or .py to a job file (ADR 0015, ADR 0029), which mr reads and sends
-// with the job; -udf says its language if its name does not. Inputs are one or
+// in .go to a job file with Map and Reduce (ADR 0015), which mr reads and
+// sends with the job; inputs are one or
 // more files or glob patterns. Local mode (§4.7) runs every task in this
 // process and prints the counters to standard error. It skips no bad
 // records (§3.7): the first record that makes user code fail fails the job,
@@ -26,7 +27,9 @@
 // job's output, so that a lost worker costs no finished map task (ADR 0026).
 // cancel stops a running job, and list prints one line for each job the
 // coordinator still knows, oldest first: its ID, state, progress, program
-// and output (ADR 0028).
+// and output (ADR 0028). logs prints the errors of a job's task attempts, and
+// the last 4 KiB that the user code of each logged, as far as the coordinator
+// has heard since it started (ADR 0030).
 //
 // upload and cat reach the cluster's shared storage from the host (ADR
 // 0016): a path /data/... names the same file inside $MR_DATA_DIR (default
@@ -35,6 +38,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -68,9 +72,10 @@ import (
 
 const usage = `usage:
   mr run -local [-python path] [job flags] <program | job.go | job.py> <output-dir> <inputs>
-  mr submit [-coordinator addr] [-max-skipped N] [-shuffle worker|storage] [-wait] [job flags] <program | job.go | job.py> <output-dir> <inputs>
+  mr submit [-coordinator addr] [-max-skipped N] [-priority N] [-shuffle worker|storage] [-wait] [job flags] <program | job.go | job.py> <output-dir> <inputs>
   mr status [-coordinator addr] <job-id>
   mr cancel [-coordinator addr] <job-id>
+  mr logs [-coordinator addr] <job-id>
   mr list [-coordinator addr]
   mr upload <local files, dirs or globs...> </data/dir>
   mr cat </data/output-dir>
@@ -109,6 +114,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return jobStatus(args[1:], stdout, stderr)
 	case "cancel":
 		return cancel(args[1:], stdout, stderr)
+	case "logs":
+		return jobLogs(args[1:], stdout, stderr)
 	case "list":
 		return list(args[1:], stdout, stderr)
 	case "upload":
@@ -332,6 +339,7 @@ func submit(args []string, stdout, stderr io.Writer) error {
 	wait := fs.Bool("wait", false, "wait for the job to finish, then print its status")
 	maxSkipped := fs.Int64("max-skipped", -1, "fail the job if it would skip more bad records than this (negative: no limit)")
 	shuffle := fs.String("shuffle", wire.ShuffleWorker, "where map output waits for the reduce tasks: worker, on the disk of the worker that wrote it, or storage, with the job's output")
+	priority := fs.Int("priority", 0, "jobs with a higher priority get workers first; equal ones share them")
 	flags := addJobFlags(fs, 0) // 0: the coordinator picks R from its worker count
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -340,10 +348,14 @@ func submit(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if *priority < math.MinInt32 || *priority > math.MaxInt32 {
+		return fmt.Errorf("-priority %d is out of range", *priority)
+	}
 	// Send absolute URIs, so the coordinator and workers resolve them the
 	// same way whatever their working directory.
 	spec := &pb.JobSpec{
 		Program: j.program, NumMapTasks: uint32(j.m), NumReduceTasks: j.r, UseCombiner: j.combiner, Params: j.params,
+		Priority:    int32(*priority),
 		InputFormat: j.inputFormat, OutputFormat: j.outputFormat,
 		IntermediateCodec: j.intermediateCodec, OutputCodec: j.outputCodec, Shuffle: *shuffle,
 	}
@@ -462,6 +474,42 @@ func cancel(args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 		return printStatus(stdout, resp.GetStatus())
+	})
+}
+
+// jobLogs prints each attempt of a job that failed, or whose user code
+// logged something: a line that names it, its error and the end of its log.
+// It says on stderr how many attempts have neither.
+func jobLogs(args []string, stdout, stderr io.Writer) error {
+	return ask("logs", args, 1, stderr, func(client pb.CoordinatorServiceClient, job string) error {
+		resp, err := client.GetJobAttempts(context.Background(), &pb.GetJobAttemptsRequest{JobId: job})
+		if err != nil {
+			return err
+		}
+		var b strings.Builder
+		quiet := 0
+		for _, a := range resp.GetAttempts() {
+			if a.GetError() == "" && a.GetLog() == "" {
+				quiet++
+				continue
+			}
+			kind := strings.ToLower(strings.TrimPrefix(a.GetKind().String(), "TASK_KIND_"))
+			outcome := cmp.Or(a.GetOutcome(), "running")
+			if a.GetStartedAt() != nil && a.GetEndedAt() != nil {
+				d := max(0, a.GetEndedAt().AsTime().Sub(a.GetStartedAt().AsTime()))
+				outcome += fmt.Sprintf(" after %.3f s", d.Seconds())
+			}
+			fmt.Fprintf(&b, "== %s-%d.%d on %s: %s\n", kind, a.GetIndex(), a.GetAttempt(), a.GetWorkerId(), outcome)
+			if a.GetError() != "" {
+				fmt.Fprintf(&b, "error: %s\n", strings.TrimRight(a.GetError(), "\n"))
+			}
+			b.WriteString(a.GetLog())
+		}
+		_, err = io.WriteString(stdout, b.String())
+		if n := len(resp.GetAttempts()); err == nil && quiet > 0 {
+			_, err = fmt.Fprintf(stderr, "mr: %d of %d attempts have no error and no log\n", quiet, n)
+		}
+		return err
 	})
 }
 

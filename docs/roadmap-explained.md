@@ -152,7 +152,7 @@ failing, and jobs still finish correctly.*
   - encryption;
   - Kubernetes autoscaling;
   - Parquet;
-  - a job API (cancelling and listing jobs are done);
+  - a job service: several jobs at once, and an HTTP API (done, #52);
   - pipelines;
   - incremental runs;
   - WebAssembly.

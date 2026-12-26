@@ -25,6 +25,23 @@ cut a release.
   with Python, so that they run Python job files (#381).
 - Tests: `make py-e2e` runs job files in both languages on every mix of
   coordinators and workers (`docs/interop.md`) (#381).
+- Coordinators: several jobs run at once. A free worker goes to the job with the
+  highest `mr submit -priority N`, and jobs of the same priority share the
+  workers equally, or take turns if there are more jobs than workers (ADR
+  0030) (#380).
+- Coordinators: with `-api`, a job API over HTTP beside the status page, to
+  submit, list, inspect and cancel jobs and read their attempts' errors and
+  logs. `proto/openapi.json` describes it. It has no authentication, so it is
+  off by default; `deploy/compose/compose.yaml` turns it on, on `127.0.0.1` only
+  (ADR 0030, `docs/explainers/27-job-service.md`) (#380).
+- Python client: `mapreduce_reloaded.client.Client` submits a program or a job
+  file over that API, waits for it, lists and cancels jobs (#380).
+- Client: `mr logs JOB` prints the errors of a job's last 512 task attempts and
+  the last 4 KiB that the code of each logged, as far as the coordinator has
+  heard them since it started. It keeps up to 256 KiB of logs for a job, the
+  newest ones (#380).
+- Tests: `make py-e2e` runs two jobs at once, and replaces a coordinator by the
+  other language's with two jobs running (`docs/interop.md`) (#380).
 - Python worker: `python -m mapreduce_reloaded.worker` runs map and reduce
   tasks for either coordinator, with the flags, metrics and file layout of the
   Go worker. It runs the example programs over local files, one task at a time;
@@ -255,6 +272,13 @@ cut a release.
 
 ### Changed
 
+- Coordinators: a submission while another job runs is accepted. It is refused
+  only if both jobs write to the same output directory, and a job is `PENDING`
+  until its first task starts. An older coordinator cannot read the log once
+  this one has accepted a job: to go back, start it with an empty `-data-dir`
+  (ADR 0030) (#380).
+- Coordinators: an output inside a `_temporary` directory is refused, because
+  the job that writes above it deletes that directory when it ends (#380).
 - Coordinators: a job ends with its last reduce task. It used to wait as well
   for map tasks that a lost worker had sent back, whose output nothing needed.
   Jobs in a log written before this change are replayed by the old rule (ADR
@@ -527,6 +551,11 @@ cut a release.
 
 ### Fixed
 
+- Coordinators: a job keeps the `-max-task-failures` it was submitted under.
+  Before, a restart with a higher limit ran a failed job again, and one with a
+  lower limit could refuse to start on its own log (#380).
+- Coordinator: while it asks a slow S3 store whether a new job's output is free,
+  it goes on answering workers and other clients (#380).
 - Python worker: a counter whose name is not valid Unicode no longer fails the
   task. The name is reported with the bad characters escaped (#381).
 - Workers: a task whose error message or counter name is not valid UTF-8 is

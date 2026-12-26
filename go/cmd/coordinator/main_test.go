@@ -84,7 +84,9 @@ func TestStartErrors(t *testing.T) {
 		{[]string{"-nope"}, 2, "flag provided but not defined: -nope"},
 		{[]string{"extra"}, 2, `unexpected arguments ["extra"]`},
 		{[]string{"-keep-jobs", "-1"}, 2, "-keep-jobs is -1"},
+		{[]string{"-api", "-http", ""}, 2, "-api needs -http"},
 		{[]string{"-max-task-failures", "2"}, 2, "-max-task-failures is 2"},
+		{[]string{"-max-task-failures", "4294967296"}, 2, "-max-task-failures is 4294967296"},
 		{[]string{"-speculation", "fast"}, 2, `-speculation is "fast"`},
 		{[]string{"-backups=false", "-speculation=late"}, 2, "-backups=false conflicts with -speculation=late"},
 		{[]string{"-backups=false", "-speculation=paper"}, 2, "-backups=false conflicts with -speculation=paper"},
@@ -181,8 +183,29 @@ func TestRunRecoversAndServesStatus(t *testing.T) {
 		t.Fatalf("status page at %v without -http", status)
 	}
 	st, err := client(t, rpc).GetJobStatus(t.Context(), &pb.GetJobStatusRequest{JobId: sub.GetJobId()})
-	if err != nil || st.GetState() != pb.JobState_JOB_STATE_MAPPING {
-		t.Fatalf("after a restart: %v, %v; want the job, still mapping", st, err)
+	if err != nil || st.GetState() != pb.JobState_JOB_STATE_PENDING {
+		t.Fatalf("after a restart: %v, %v; want the job, still pending", st, err)
+	}
+}
+
+// The job API is served beside the status page, and only with -api.
+func TestRunServesTheAPI(t *testing.T) {
+	for _, api := range []bool{false, true} {
+		_, status, _ := serve(t, options{addr: "127.0.0.1:0", httpAddr: "127.0.0.1:0", api: api})
+		want := map[string]int{"/": 200, "/status.json": 200, "/api/v1/jobs": 404}
+		if api {
+			want["/api/v1/jobs"] = 200
+		}
+		for path, code := range want {
+			resp, err := http.Get("http://" + status.String() + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != code {
+				t.Errorf("-api=%v: GET %s: %d, want %d", api, path, resp.StatusCode, code)
+			}
+		}
 	}
 }
 

@@ -273,17 +273,18 @@ checking claims instead of trusting them.
 ## Future work
 
 Python functions on Go workers (#38,
-[ADR 0029](design/0029-job-files-in-both-languages.md)) were built after the
-evaluation, which ran without them. Kept open as `[stretch]` issues:
+[ADR 0029](design/0029-job-files-in-both-languages.md)) and the job service
+(#52, [ADR 0030](design/0030-job-service.md)) were built after the evaluation,
+which ran without them. Kept open as `[stretch]` issues:
 
-- **Modern extensions (#44–#55):** measuring the durable shuffle against the
+- **Modern extensions (#44–#51 and #53–#55):** measuring the durable shuffle against the
   paper's (built as `mr submit -shuffle storage`, #43,
   [ADR 0026](design/0026-durable-shuffle.md)),
   coordinator high availability, LATE-style speculation (built as an
   opt-in coordinator mode [2], [ADR 0019](design/0019-late-speculation.md), and
   measured by E7 against the paper's rule: no clear difference in time,
   fewer backups), skew handling, memory-aware spilling, tracing, mTLS,
-  Kubernetes, Parquet and JSON Lines, a job service, job DAGs, incremental execution and WebAssembly
+  Kubernetes, Parquet and JSON Lines, job DAGs, incremental execution and WebAssembly
   user functions.
 - **Their evaluation (#59)** against this baseline.
 

@@ -12,7 +12,7 @@ monitoring services mount only their own configuration. All published
 ports are bound to `127.0.0.1` only.
 
 - [`compose.yaml`](compose.yaml): the main project. The coordinator runs
-  `-data-dir /out/wal` with 256 MB; each worker has 768 MB, `cpus: 1`, and
+  `-data-dir /out/wal` and `-api` (the job API, ADR 0030) with 256 MB; each worker has 768 MB, `cpus: 1`, and
   a 2 GiB minimum-free-disk gate. Profiles, all off by default: `tools` (the
   `mr` tools container), `s3` (a local S3-compatible store), `monitoring`
   (Prometheus and Grafana; see `monitoring/`). `make cluster-up`, `make e2e`,

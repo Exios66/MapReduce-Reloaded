@@ -17,13 +17,14 @@ Its workers can be Go ones, [Python ones](26-python-worker.md) or both
 | Part | Python | How it matches Go |
 | --- | --- | --- |
 | Messages and RPCs | `gen/`, generated from `proto/mapreduce/v1` | The same `.proto` files; `make proto` regenerates both languages |
-| Flags and defaults | `coordinator/__main__.py` | `-addr`, `-http`, `-data-dir`, `-backups`, `-speculation`, `-keep-jobs`, `-max-task-failures`, `-log-format`, `-log-level`, with Go's names and timings (3 s heartbeat, 10 s worker timeout) |
+| Flags and defaults | `coordinator/__main__.py` | `-addr`, `-http`, `-data-dir`, `-backups`, `-speculation`, `-keep-jobs`, `-max-task-failures`, `-api`, `-log-format`, `-log-level`, with Go's names and timings (3 s heartbeat, 10 s worker timeout) |
 | Job validation | `wire.py` | The checks and wording of `go/pkg/api` `JobSpec.Validate` |
 | Task table | `coordinator/tasktable.py` | Mirrors `go/internal/coordinator/tasktable.go` |
 | Worker registry | `coordinator/registry.py` | Mirrors `registry.go`; a worker that is expired registers again under a new ID |
-| RPC service | `coordinator/server.py` | Mirrors `server.go`: one lock for all state ([ADR 0006](../design/0006-coordinator-concurrency.md)), one job at a time |
+| RPC service | `coordinator/server.py` | Mirrors `server.go`: one lock for all state ([ADR 0006](../design/0006-coordinator-concurrency.md)), and several jobs at once ([explainer 27](27-job-service.md)) |
 | Recovery | `coordinator/recover.py`, `wal.py` | Mirrors `recover.go` and `go/internal/wal` |
 | Status page and metrics | `coordinator/statusweb.py` | Mirrors `go/internal/statusweb` |
+| Job API over HTTP | `coordinator/restapi.py` | Mirrors `go/internal/restapi`; both are checked against `proto/openapi.json` |
 
 ## Task table and recovery
 
@@ -82,8 +83,6 @@ is refused, as in Go.
 - **Find where data lives.** `config()` in `__main__.py` sets no `locate`
   function, so there is no locality source, as in the Compose cluster
   ([explainer 23](23-locality.md)).
-- **Run several jobs at once.** A job submitted while another runs is
-  rejected, as in Go.
 
 ## How `make py-e2e` shows it works
 

@@ -2,15 +2,16 @@
 go/cmd/coordinator, with the same flags:
 
     python -m mapreduce_reloaded.coordinator [-addr :7070] [-http :8080]
-        [-data-dir dir] [-backups=false] [-speculation paper|late|off]
+        [-api] [-data-dir dir] [-backups=false] [-speculation paper|late|off]
         [-keep-jobs n] [-max-task-failures n]
         [-log-format text|json] [-log-level debug|info|warn|error]
 
 It runs until interrupted or terminated, then tells workers to exit. With
 -data-dir it logs every decision there, and a restarted coordinator resumes
-its job from that log (§3.3). With -http it serves a status page and
-Prometheus metrics (§4.8). It keeps the -keep-jobs most recent ended jobs
-for mr status and forgets older ones. Go and Python workers and the mr
+its jobs from that log (§3.3). With -http it serves a status page and
+Prometheus metrics (§4.8), and with -api also the job API there (ADR 0030),
+to anyone who can reach that address (ADR 0018). It keeps the -keep-jobs most
+recent ended jobs for mr status and forgets older ones. Go and Python workers and the mr
 command work with either coordinator. It exits with status 2 for bad flags
 and 1 for any other error.
 """
@@ -26,7 +27,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from mapreduce_reloaded.coordinator import statusweb
+from mapreduce_reloaded.coordinator import restapi, statusweb
 from mapreduce_reloaded.coordinator.recover import recover
 from mapreduce_reloaded.coordinator.server import (
     SPECULATION_LATE,
@@ -61,6 +62,7 @@ class Options:
     log_format: str = "text"
     speculation: str = ""
     log_level: str = "info"
+    api: bool = False
 
 
 def _bool(v: str) -> bool:
@@ -87,10 +89,19 @@ def parse(args: list[str]) -> Options:
         help="address of the status page and /metrics (empty: none)",
     )
     p.add_argument(
+        "-api",
+        "--api",
+        type=_bool,
+        nargs="?",
+        const=True,
+        default=d.api,
+        help="serve the job API (proto/openapi.json) at the -http address, without authentication",
+    )
+    p.add_argument(
         "-data-dir",
         "--data-dir",
         default=d.data_dir,
-        help="directory for the write-ahead log (default: none, so a restart loses the job)",
+        help="directory for the write-ahead log (default: none, so a restart loses the jobs)",
     )
     p.add_argument(
         "-backups",
@@ -142,18 +153,22 @@ def parse(args: list[str]) -> Options:
         a.log_format,
         a.speculation,
         a.log_level,
+        a.api,
     )
     if not valid_speculation(o.speculation):
         p.error(f'-speculation is "{o.speculation}"; it must be paper, late or off')
     if not o.backups and o.speculation in (SPECULATION_PAPER, SPECULATION_LATE):
         p.error(f"-backups=false conflicts with -speculation={o.speculation}; use -speculation=off")
+    if o.api and not o.http:
+        p.error("-api needs -http")
     if o.keep_jobs < 0:
         p.error(f"-keep-jobs is {o.keep_jobs}; it must be 0 (all) or more")
-    if o.max_task_failures != 0 and o.max_task_failures <= SKIP_AFTER:
-        # Skipping a bad record takes SKIP_AFTER crashes, then one more attempt.
+    if o.max_task_failures != 0 and not SKIP_AFTER < o.max_task_failures < 2**32:
+        # Skipping a bad record takes SKIP_AFTER crashes, then one more
+        # attempt. A job's record in the log has 32 bits for the limit.
         p.error(
             f"-max-task-failures is {o.max_task_failures}; "
-            f"it must be 0 (no limit) or more than {SKIP_AFTER}"
+            f"it must be 0 (no limit) or more than {SKIP_AFTER}, and at most {2**32 - 1}"
         )
     if o.log_format not in FORMATS:
         p.error(f"log format {o.log_format!r} is not text or json")
@@ -207,7 +222,8 @@ def run(
 ):
     """Serves coordinator RPCs at o.addr until stop is set, then tells
     workers to exit. A nonempty o.data_dir enables log recovery and
-    persistence; a nonempty o.http enables the status page and metrics.
+    persistence; a nonempty o.http enables the status page and metrics,
+    and with o.api the job API.
     If listening is not None, run calls it with the RPC and HTTP ports (None
     without -http) once the enabled servers listen. grace is the delay in
     seconds after telling workers to exit and before stopping RPC serving.
@@ -233,7 +249,8 @@ def run(
         status = None
         try:
             if o.http:
-                status = statusweb.serve(http_address(o.http), coordinator.status)
+                api = restapi.Api(coordinator) if o.api else None
+                status = statusweb.serve(http_address(o.http), coordinator.status, api)
             log.info("coordinator listening: port %d", port)
             if listening is not None:
                 listening(port, status.server_address[1] if status else None)

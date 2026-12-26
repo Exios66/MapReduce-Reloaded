@@ -21,20 +21,29 @@ type Status struct {
 	Attempts map[string][]AttemptRange
 }
 
+// JobTask is one task of one job.
+type JobTask struct {
+	Job string // its ID
+	Task
+}
+
+// String names the task after its job.
+func (t JobTask) String() string { return t.Job + " " + t.Task.String() }
+
 // WorkerStatus is a live worker and the tasks it is running, with the
 // fraction of each one's input the worker last reported processed.
 type WorkerStatus struct {
 	Worker
-	Running  []Task
-	Progress map[Task]float32
+	Running  []JobTask
+	Progress map[JobTask]float32
 }
 
 // LostWorker is a worker declared dead (§3.3), and the tasks of the running
-// job it was running or had completed, which had to run again.
+// jobs it was running or had completed, which had to run again.
 type LostWorker struct {
 	ID    string
 	At    time.Time
-	Tasks []Task
+	Tasks []JobTask
 }
 
 // Status returns a copy of the coordinator's state.
@@ -47,19 +56,26 @@ func (s *Server) Status() Status {
 		st.Jobs = append(st.Jobs, j.status())
 		st.Attempts[j.id] = append([]AttemptRange(nil), j.attempts...)
 	}
-	var running map[string][]Task
-	if s.active != nil {
-		running = s.active.tasks.Running()
+	at := map[string]int{} // each worker's place in st.Workers
+	for i, w := range s.workers.All() {
+		st.Workers = append(st.Workers, WorkerStatus{Worker: w})
+		at[w.ID] = i
 	}
-	for _, w := range s.workers.All() {
-		ws := WorkerStatus{Worker: w, Running: running[w.ID]}
-		if len(ws.Running) > 0 {
-			ws.Progress = map[Task]float32{}
-			for _, t := range ws.Running {
-				ws.Progress[t] = s.active.tasks.Fraction(t, w.ID)
+	for _, j := range s.running {
+		for id, tasks := range j.tasks.Running() {
+			i, ok := at[id]
+			if !ok {
+				continue
+			}
+			w := &st.Workers[i]
+			if w.Progress == nil {
+				w.Progress = map[JobTask]float32{}
+			}
+			for _, t := range tasks {
+				w.Running = append(w.Running, JobTask{j.id, t})
+				w.Progress[JobTask{j.id, t}] = j.tasks.Fraction(t, id)
 			}
 		}
-		st.Workers = append(st.Workers, ws)
 	}
 	return st
 }

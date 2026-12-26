@@ -42,4 +42,5 @@ that lost its job ID could find it only on the status page.
 - **Removing the finished parts too.** The output directory may hold files
   the job did not write, and a failed job already leaves its parts.
 - **A queue of jobs, fair scheduling and a REST API**, the rest of #52. They
-  change how tasks are assigned, and remain stretch work.
+  change how tasks are assigned, and came later
+  ([ADR 0030](0030-job-service.md)).

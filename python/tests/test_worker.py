@@ -7,6 +7,7 @@ import dataclasses
 import errno
 import glob
 import os
+import re
 import threading
 import time
 from concurrent import futures
@@ -250,6 +251,27 @@ def test_failed_attempts_are_retried(cluster, expected):
     c = cluster(2, {"flaky": Program(flaky, full, wc_sum)})
     st = c.wait(c.submit("flaky"))
     assert dict(st.counters.values) == expected()
+
+
+def test_logs_are_reported(cluster):
+    """What an attempt's user code logs reaches the coordinator with its
+    report, without the worker's own messages."""
+
+    @mapper
+    def talks(ctx, key, value):
+        if ctx.task.index == 0 and ctx.task.attempt == 0:
+            ctx.logger.warning("about to fail on %s", key.decode())
+            raise ValueError("told you")
+        return wc_map(ctx, key, value)
+
+    c = cluster(1, {"talks": Program(talks, wc_sum)})
+    job = c.submit("talks")
+    c.wait(job)
+    req = coordinator_pb2.GetJobAttemptsRequest(job_id=job)
+    first, *rest = c.workers[0].stub.GetJobAttempts(req).attempts
+    assert first.outcome == "failed" and "told you" in first.error
+    assert first.log.endswith(" WARN about to fail on 0\n") and first.log.count("\n") == 1
+    assert rest and all((a.outcome, a.error, a.log) == ("completed", "", "") for a in rest)
 
 
 def test_bad_records_are_skipped(cluster, tmp_path):
@@ -656,6 +678,29 @@ def test_too_many_counters_commit_nothing(scripted, monkeypatch, tmp_path, kind,
     assert os.listdir(out) == [task.TEMP_DIR]
     # Neither where a map task's output goes nor where a stored one would.
     assert not [f for d in (tmp_path / "work", out) for f in d.rglob("*") if f.is_file()]
+
+
+def test_a_report_has_room_for_the_log(scripted, monkeypatch, tmp_path):
+    """The log joins the report after the check of its size."""
+    length = [worker_module.MAX_REPORT]
+
+    @mapper
+    def counts(ctx, key, value):
+        ctx.logger.warning("y" * 2 * worker_module.MAX_LOG)
+        ctx.count("x" * length[0])
+        yield value, b""
+
+    monkeypatch.setattr(examples, "programs", lambda: {"counts": Program(counts, wc_sum)})
+    path = tmp_path / "in"
+    path.write_text("a")
+    m = map_task(program="counts")
+    m.map_task.split.uri = f"file://{path}"
+    (report,) = scripted(Scripted(m)).reported
+    over = int(re.search(r"is (\d+) bytes, over (\d+)", report.failure.message)[1])
+    length[0] -= over - worker_module.MAX_REPORT  # the longest that passes
+    (report,) = scripted(Scripted(m)).reported
+    assert report.HasField("success") and len(report.log) == worker_module.MAX_LOG
+    assert report.ByteSize() <= 4 << 20
 
 
 def test_counter_names_that_are_not_text(scripted, monkeypatch, tmp_path):

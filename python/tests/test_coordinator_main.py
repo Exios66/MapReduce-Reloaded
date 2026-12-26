@@ -11,6 +11,7 @@ import runpy
 import signal
 import sys
 import threading
+import urllib.error
 import urllib.request
 
 import grpc
@@ -62,7 +63,9 @@ def test_parse_speculation(args, want):
         (["-nope"], 2, "unrecognized arguments: -nope"),
         (["extra"], 2, "unrecognized arguments: extra"),
         (["-keep-jobs", "-1"], 2, "-keep-jobs is -1"),
+        (["-api", "-http", ""], 2, "-api needs -http"),
         (["-max-task-failures", "2"], 2, "-max-task-failures is 2"),
+        (["-max-task-failures", "4294967296"], 2, "-max-task-failures is 4294967296"),
         (["-speculation", "fast"], 2, '-speculation is "fast"'),
         (
             ["-backups=false", "-speculation=late"],
@@ -210,7 +213,19 @@ def test_run_recovers_and_serves_status(running, tmp_path):
     stub, channel = client(rpc)
     st = stub.GetJobStatus(coordinator_pb2.GetJobStatusRequest(job_id=sub.job_id))
     channel.close()
-    assert st.state == coordinator_pb2.JOB_STATE_MAPPING
+    assert st.state == coordinator_pb2.JOB_STATE_PENDING
+
+
+def test_run_serves_the_api(running):
+    """The job API is served beside the status page, and only with -api."""
+    for api, want in ((False, 404), (True, 200)):
+        _, http, _ = running(cmd.Options(addr="127.0.0.1:0", http="127.0.0.1:0", api=api))
+        for path, code in (("/status.json", 200), ("/api/v1/jobs", want)):
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{http}{path}") as r:
+                    assert r.status == code
+            except urllib.error.HTTPError as e:
+                assert e.code == code
 
 
 def test_run_without_log(running, tmp_path):

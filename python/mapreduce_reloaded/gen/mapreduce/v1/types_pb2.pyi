@@ -96,7 +96,7 @@ class Counters(_message.Message):
     def __init__(self, values: _Optional[_Mapping[str, int]] = ...) -> None: ...
 
 class JobSpec(_message.Message):
-    __slots__ = ("program", "inputs", "output", "split_size_bytes", "num_reduce_tasks", "input_format", "output_format", "partitioner", "use_combiner", "params", "max_skipped_records", "intermediate_codec", "output_codec", "program_source", "num_map_tasks", "shuffle", "python_source")
+    __slots__ = ("program", "inputs", "output", "split_size_bytes", "num_reduce_tasks", "input_format", "output_format", "partitioner", "use_combiner", "params", "max_skipped_records", "intermediate_codec", "output_codec", "program_source", "num_map_tasks", "shuffle", "python_source", "priority")
     class ParamsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -121,6 +121,7 @@ class JobSpec(_message.Message):
     NUM_MAP_TASKS_FIELD_NUMBER: _ClassVar[int]
     SHUFFLE_FIELD_NUMBER: _ClassVar[int]
     PYTHON_SOURCE_FIELD_NUMBER: _ClassVar[int]
+    PRIORITY_FIELD_NUMBER: _ClassVar[int]
     program: str
     inputs: _containers.RepeatedScalarFieldContainer[str]
     output: str
@@ -138,7 +139,8 @@ class JobSpec(_message.Message):
     num_map_tasks: int
     shuffle: str
     python_source: str
-    def __init__(self, program: _Optional[str] = ..., inputs: _Optional[_Iterable[str]] = ..., output: _Optional[str] = ..., split_size_bytes: _Optional[int] = ..., num_reduce_tasks: _Optional[int] = ..., input_format: _Optional[str] = ..., output_format: _Optional[str] = ..., partitioner: _Optional[str] = ..., use_combiner: _Optional[bool] = ..., params: _Optional[_Mapping[str, str]] = ..., max_skipped_records: _Optional[int] = ..., intermediate_codec: _Optional[str] = ..., output_codec: _Optional[str] = ..., program_source: _Optional[str] = ..., num_map_tasks: _Optional[int] = ..., shuffle: _Optional[str] = ..., python_source: _Optional[str] = ...) -> None: ...
+    priority: int
+    def __init__(self, program: _Optional[str] = ..., inputs: _Optional[_Iterable[str]] = ..., output: _Optional[str] = ..., split_size_bytes: _Optional[int] = ..., num_reduce_tasks: _Optional[int] = ..., input_format: _Optional[str] = ..., output_format: _Optional[str] = ..., partitioner: _Optional[str] = ..., use_combiner: _Optional[bool] = ..., params: _Optional[_Mapping[str, str]] = ..., max_skipped_records: _Optional[int] = ..., intermediate_codec: _Optional[str] = ..., output_codec: _Optional[str] = ..., program_source: _Optional[str] = ..., num_map_tasks: _Optional[int] = ..., shuffle: _Optional[str] = ..., python_source: _Optional[str] = ..., priority: _Optional[int] = ...) -> None: ...
 
 class WorkerInfo(_message.Message):
     __slots__ = ("shuffle_address", "host", "zone", "slots", "capabilities")

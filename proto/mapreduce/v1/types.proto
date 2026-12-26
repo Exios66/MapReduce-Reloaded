@@ -163,6 +163,9 @@ message JobSpec {
   // ".py". So a coordinator or worker from before this field sees a program
   // that it does not know, and never takes the file for Go.
   string python_source = 17;
+  // Jobs with a higher priority get workers first. Those with the same one
+  // share them equally (ADR 0030).
+  int32 priority = 18;
 }
 
 // Identity and capabilities of a worker.

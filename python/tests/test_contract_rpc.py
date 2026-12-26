@@ -64,6 +64,11 @@ COORDINATOR_RPCS = [
         coordinator.ListJobsRequest(),
         coordinator.ListJobsResponse(jobs=[{"program": "wordcount", "output": "/out"}]),
     ),
+    (
+        "GetJobAttempts",
+        coordinator.GetJobAttemptsRequest(job_id="job-1"),
+        coordinator.GetJobAttemptsResponse(attempts=[{"worker_id": "w1", "log": "hi\n"}]),
+    ),
 ]
 SHUFFLE_RPC = (
     "FetchPartition",

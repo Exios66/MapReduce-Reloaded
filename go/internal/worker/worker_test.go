@@ -77,6 +77,21 @@ func TestReportCanBeSent(t *testing.T) {
 	}
 }
 
+func TestAReportHasRoomForTheLog(t *testing.T) {
+	w := New(nil, "", nil)
+	id := &pb.TaskAttemptId{Task: &pb.TaskId{JobId: "job-1"}}
+	name := strings.Repeat("x", maxReport)
+	over := proto.Size(w.success(id, nil, map[string]int64{name: 1})) - maxReport
+	report := w.success(id, nil, map[string]int64{name[over:]: 1}) // the longest that passes
+	if err := checkReport(report); err != nil {
+		t.Fatal(err)
+	}
+	report.Log = strings.Repeat("y", maxLog)
+	if n := proto.Size(report); n > 4<<20 {
+		t.Errorf("a report of %d bytes, which gRPC refuses", n)
+	}
+}
+
 // An attempt with too many counters to report fails before it commits its
 // output, which would keep the job from running again.
 func TestTooManyCountersCommitNothing(t *testing.T) {

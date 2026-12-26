@@ -1,0 +1,690 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "MapReduce-Reloaded job service",
+    "version": "1",
+    "description": "The coordinator's job API over HTTP, which it serves beside its status page when it is started with -api. Bodies are the JSON form of the messages in proto/mapreduce/v1, with their field names; 64-bit numbers are strings, though a request may give a number, and replies hold every field that has a default. There is no authentication (ADR 0018)."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:18780",
+      "description": "The Compose cluster, from its host"
+    }
+  ],
+  "paths": {
+    "/api/v1/jobs": {
+      "post": {
+        "operationId": "submitJob",
+        "summary": "Submit a job",
+        "description": "The job starts at once, and shares the workers with the others by its priority. Inputs and the output are URIs or absolute paths as the cluster's machines see them.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobSpec"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The job was accepted.",
+            "headers": {
+              "Location": {
+                "description": "The path of the new job.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmitJobResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The job, or the JSON, is not valid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/WrongHost"
+          },
+          "409": {
+            "description": "Another job writes, or has written, to the output, or the output directory cannot be made.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over 8 MiB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "$ref": "#/components/responses/NotJSON"
+          },
+          "503": {
+            "$ref": "#/components/responses/LogFailed"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listJobs",
+        "summary": "List the jobs, oldest first, without their counters",
+        "responses": {
+          "200": {
+            "description": "The jobs that run, and the most recent ended ones.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListJobsResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/WrongHost"
+          },
+          "503": {
+            "$ref": "#/components/responses/LogFailed"
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{job_id}": {
+      "parameters": [
+        {
+          "name": "job_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "description": "The job's ID, such as job-1."
+        }
+      ],
+      "get": {
+        "operationId": "getJob",
+        "summary": "Get a job's state, progress and counters",
+        "responses": {
+          "200": {
+            "description": "The job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetJobStatusResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/WrongHost"
+          },
+          "404": {
+            "$ref": "#/components/responses/UnknownJob"
+          },
+          "503": {
+            "$ref": "#/components/responses/LogFailed"
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{job_id}/cancel": {
+      "parameters": [
+        {
+          "name": "job_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "description": "The job's ID, such as job-1."
+        }
+      ],
+      "post": {
+        "operationId": "cancelJob",
+        "summary": "Cancel a job",
+        "description": "Cancelling a cancelled job changes nothing. The body is not read, but its Content-Type must be application/json.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The job, now cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelJobResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/WrongHost"
+          },
+          "404": {
+            "$ref": "#/components/responses/UnknownJob"
+          },
+          "409": {
+            "description": "The job has succeeded or failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "$ref": "#/components/responses/NotJSON"
+          },
+          "503": {
+            "$ref": "#/components/responses/LogFailed"
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{job_id}/attempts": {
+      "parameters": [
+        {
+          "name": "job_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "description": "The job's ID, such as job-1."
+        }
+      ],
+      "get": {
+        "operationId": "getJobAttempts",
+        "summary": "Get a job's task attempts, with their errors and logs",
+        "description": "The log is the last 4 KiB that the user code of the attempt logged, once it has reported. A restarted coordinator does not remember earlier attempts.",
+        "responses": {
+          "200": {
+            "description": "The attempts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetJobAttemptsResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/WrongHost"
+          },
+          "404": {
+            "$ref": "#/components/responses/UnknownJob"
+          },
+          "503": {
+            "$ref": "#/components/responses/LogFailed"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "responses": {
+      "WrongHost": {
+        "description": "The Host header names a public site (ADR 0030).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotJSON": {
+        "description": "The Content-Type is not application/json.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "LogFailed": {
+        "description": "The coordinator's log refuses records; try again.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "UnknownJob": {
+        "description": "The coordinator does not know the job, or has forgotten it.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "JobSpec": {
+        "type": "object",
+        "properties": {
+          "program": {
+            "description": "Name of the registered program to run, e.g. \"wordcount\". Workers look the name up in their registry of compiled-in or loaded jobs.",
+            "type": "string"
+          },
+          "inputs": {
+            "description": "Input files or glob patterns, as URIs.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "output": {
+            "description": "Output directory URI. Reduce task r writes \"<output>/part-r-<r>\", with r in at least five digits: part-r-00000, part-r-00001, ...",
+            "type": "string"
+          },
+          "split_size_bytes": {
+            "description": "Target split size in bytes; this determines M (§3.5). 0 means the default (64 MiB).",
+            "type": "string",
+            "format": "uint64"
+          },
+          "num_reduce_tasks": {
+            "description": "Number of reduce tasks, R (§3.5). Also the number of output files. 0 means 2 per registered worker.",
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "input_format": {
+            "description": "Name of the input format, e.g. \"text\" (§4.4).",
+            "type": "string"
+          },
+          "output_format": {
+            "description": "Name of the output format, e.g. \"text\" or \"kv\" (§4.4).",
+            "type": "string"
+          },
+          "partitioner": {
+            "description": "Name of the partitioner: \"hash\" for hash(key) mod R (§4.1). Empty means the program's own partitioner, or hash if it has none.",
+            "type": "string"
+          },
+          "use_combiner": {
+            "description": "Whether to run the program's Combiner on map output (§4.3).",
+            "type": "boolean"
+          },
+          "params": {
+            "description": "Free-form parameters passed to the user's program, e.g. the pattern for distributed grep.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "max_skipped_records": {
+            "description": "The most bad records the job may skip (§4.6). Once more would be skipped, the job fails. Unset means no limit, as in the paper.",
+            "type": "string",
+            "format": "uint64"
+          },
+          "intermediate_codec": {
+            "description": "Compression for map output and the sort's spill files: \"none\", \"zstd\" or \"snappy\" (docs/file-format.md). Empty means \"none\".",
+            "type": "string"
+          },
+          "output_codec": {
+            "description": "Compression for output files, with the same names. Only the \"kv\" output format has blocks to compress.",
+            "type": "string"
+          },
+          "program_source": {
+            "description": "Source of a Go job file: a package job with Map and Reduce, and optionally Combine and Partition (ADR 0015). When set, workers run it instead of looking up program, which then only names the job for display. At most 1 MiB.",
+            "type": "string"
+          },
+          "num_map_tasks": {
+            "description": "Exact number of map tasks, M (ADR 0016): the input is cut into this many splits, shared among the files in proportion to their sizes. A file gets at least one, and one that cannot be cut that finely gets fewer, so the job's map_tasks_total is the M that resulted. 0 means split_size_bytes decides M. When both are set, num_map_tasks wins.",
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "shuffle": {
+            "description": "Where map output waits for the reduce tasks (ADR 0026): \"worker\", on the disk of the worker that wrote it, as in the paper (§3.3), so a lost worker's completed map tasks run again; or \"storage\", under the job's output directory, where it survives the worker. Empty means \"worker\".",
+            "type": "string"
+          },
+          "python_source": {
+            "description": "Source of a Python job file: a module with a Program named program (ADR 0029). It takes the place of program_source, and program must then end in \".py\". At most 1 MiB.",
+            "type": "string"
+          },
+          "priority": {
+            "description": "Jobs with a higher priority get workers first. Those with the same one share them equally (ADR 0030).",
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "program",
+          "inputs",
+          "output"
+        ]
+      },
+      "SubmitJobResponse": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "description": "ID for use with GetJobStatus.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ListJobsResponse": {
+        "type": "object",
+        "properties": {
+          "jobs": {
+            "description": "One entry per job, oldest first.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobSummary"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "JobSummary": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "description": "Its state and progress, without its counters.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/GetJobStatusResponse"
+              }
+            ]
+          },
+          "program": {
+            "description": "The program it runs, where it writes, and its priority, from its JobSpec.",
+            "type": "string"
+          },
+          "output": {
+            "description": "The program it runs, where it writes, and its priority, from its JobSpec.",
+            "type": "string"
+          },
+          "priority": {
+            "description": "The program it runs, where it writes, and its priority, from its JobSpec.",
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "GetJobStatusResponse": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "description": "The job being described.",
+            "type": "string"
+          },
+          "state": {
+            "description": "Overall state.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/JobState"
+              }
+            ]
+          },
+          "map_tasks_total": {
+            "description": "Map tasks: total (M) and completed so far.",
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "map_tasks_completed": {
+            "description": "Map tasks: total (M) and completed so far.",
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "reduce_tasks_total": {
+            "description": "Reduce tasks: total (R) and completed so far.",
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "reduce_tasks_completed": {
+            "description": "Reduce tasks: total (R) and completed so far.",
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "counters": {
+            "description": "Job-wide counter totals (§4.9).",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Counters"
+              }
+            ]
+          },
+          "error": {
+            "description": "Set when state is JOB_STATE_FAILED.",
+            "type": "string"
+          },
+          "map_tasks_host_local": {
+            "description": "Completed map tasks whose accepted attempt ran on a host, or else in a zone, that holds their split (§3.4).",
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "map_tasks_zone_local": {
+            "description": "Completed map tasks whose accepted attempt ran on a host, or else in a zone, that holds their split (§3.4).",
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "submitted_at": {
+            "description": "When the coordinator accepted the job, and when it succeeded or failed; finished_at is unset while the job runs. The job's duration is the time between them, including any time the coordinator was down.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "description": "When the coordinator accepted the job, and when it succeeded or failed; finished_at is unset while the job runs. The job's duration is the time between them, including any time the coordinator was down.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "backup_attempts": {
+            "description": "Backup attempts started near the end of a phase, for tasks still running elsewhere, and the tasks that a backup completed first (§3.6).",
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "backup_wins": {
+            "description": "Backup attempts started near the end of a phase, for tasks still running elsewhere, and the tasks that a backup completed first (§3.6).",
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "additionalProperties": false
+      },
+      "JobState": {
+        "type": "string",
+        "enum": [
+          "JOB_STATE_UNSPECIFIED",
+          "JOB_STATE_PENDING",
+          "JOB_STATE_MAPPING",
+          "JOB_STATE_REDUCING",
+          "JOB_STATE_SUCCEEDED",
+          "JOB_STATE_FAILED",
+          "JOB_STATE_CANCELLED"
+        ]
+      },
+      "Counters": {
+        "type": "object",
+        "properties": {
+          "values": {
+            "description": "Counter name to value.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "format": "int64"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "CancelJobResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "description": "The job, now cancelled.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/GetJobStatusResponse"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "GetJobAttemptsResponse": {
+        "type": "object",
+        "properties": {
+          "attempts": {
+            "description": "The job's most recent attempts, at most 512, in the order they started.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobAttempt"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "JobAttempt": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/TaskKind"
+          },
+          "index": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "attempt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "worker_id": {
+            "description": "The worker it was given to.",
+            "type": "string"
+          },
+          "started_at": {
+            "description": "By the coordinator's clock; ended_at is unset while the attempt runs.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "ended_at": {
+            "description": "By the coordinator's clock; ended_at is unset while the attempt runs.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "backup": {
+            "description": "It started while another attempt of the task was running (§3.6).",
+            "type": "boolean"
+          },
+          "outcome": {
+            "description": "Empty while it runs, then \"completed\", \"failed\", \"superseded\" (another attempt completed the task first), \"lost\" (its worker was lost) or \"abandoned\" (it was running when the job ended).",
+            "type": "string"
+          },
+          "error": {
+            "description": "Why it failed, if it did.",
+            "type": "string"
+          },
+          "log": {
+            "description": "The last lines its user code logged, if it has reported.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskKind": {
+        "type": "string",
+        "enum": [
+          "TASK_KIND_UNSPECIFIED",
+          "TASK_KIND_MAP",
+          "TASK_KIND_REDUCE"
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "INVALID_ARGUMENT",
+                  "NOT_FOUND",
+                  "ALREADY_EXISTS",
+                  "FAILED_PRECONDITION",
+                  "PERMISSION_DENIED",
+                  "UNIMPLEMENTED",
+                  "RESOURCE_EXHAUSTED",
+                  "UNAVAILABLE",
+                  "INTERNAL"
+                ],
+                "description": "The gRPC status code of the same failure."
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      }
+    }
+  }
+}

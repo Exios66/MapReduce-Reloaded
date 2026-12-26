@@ -1,6 +1,8 @@
 package coordinator
 
 import (
+	"slices"
+	"strings"
 	"time"
 
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
@@ -28,7 +30,17 @@ type AttemptRange struct {
 	// Outcome is empty while the attempt runs, then one of the Outcome
 	// constants: how the coordinator stopped counting on it.
 	Outcome string
+	Error   string // why it failed, if it reported that it did
+	Log     string // the last lines its user code logged, if it has reported
 }
+
+// maxLog is how much of an attempt's log the coordinator keeps, in bytes,
+// and of its error, and maxJobLogs how much log for a whole job: the oldest
+// go first. So every attempt it keeps fits in one gRPC reply.
+const (
+	maxLog     = 4 << 10
+	maxJobLogs = 256 << 10
+)
 
 // An attempt's Outcome once it ends.
 const (
@@ -43,6 +55,7 @@ const (
 // page's timeline loses its left edge instead of wrongly shifting.
 func (j *job) attempt(t Task, attempt uint32, worker string, now time.Time, backup bool) {
 	if len(j.attempts) == maxAttempts {
+		j.logBytes -= len(j.attempts[0].Log)
 		copy(j.attempts, j.attempts[1:])
 		j.attempts = j.attempts[:maxAttempts-1]
 	}
@@ -62,6 +75,28 @@ func (j *job) attemptEnded(t Task, attempt uint32, at time.Time, outcome string)
 			a.Ended, a.Ok, a.Outcome = at, outcome == OutcomeCompleted, outcome
 			return
 		}
+	}
+}
+
+// attemptReported keeps what worker reported of the attempt at (t, attempt),
+// also if the coordinator had stopped counting on it: its error, if it
+// failed, and the end of its log.
+func (j *job) attemptReported(t Task, attempt uint32, worker, err, log string) {
+	i := slices.IndexFunc(j.attempts, func(a AttemptRange) bool {
+		return a.Kind == t.Kind && a.Index == t.Index && a.Attempt == attempt && a.Worker == worker
+	})
+	if i < 0 {
+		return
+	}
+	a := &j.attempts[i]
+	// Either cut may split a character. The clones let go of the rest.
+	err = strings.Clone(strings.ToValidUTF8(err[:min(len(err), maxLog)], ""))
+	log = strings.Clone(strings.ToValidUTF8(log[max(0, len(log)-maxLog):], ""))
+	j.logBytes += len(log) - len(a.Log)
+	a.Error, a.Log = err, log
+	for k := 0; j.logBytes > maxJobLogs; k++ {
+		j.logBytes -= len(j.attempts[k].Log)
+		j.attempts[k].Log = ""
 	}
 }
 

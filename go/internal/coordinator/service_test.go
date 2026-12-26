@@ -113,7 +113,7 @@ func TestCancelJobLogFails(t *testing.T) {
 	log.err = fmt.Errorf("disk full")
 	_, err := s.CancelJob(ctx, &pb.CancelJobRequest{JobId: job})
 	assertCode(t, err, codes.Unavailable)
-	if s.active == nil || !exists(filepath.Join(out, mrtask.TempDir)) {
+	if active(s) == nil || !exists(filepath.Join(out, mrtask.TempDir)) {
 		t.Fatal("the job ended although its cancel was not logged")
 	}
 	_, err = s.ListJobs(ctx, &pb.ListJobsRequest{})
@@ -157,7 +157,7 @@ func TestListJobs(t *testing.T) {
 			}
 		}
 		want := []string{
-			"job-2 JOB_STATE_CANCELLED wordcount 1", "job-3 JOB_STATE_SUCCEEDED wordcount 2", "job-4 JOB_STATE_MAPPING wordcount 3",
+			"job-2 JOB_STATE_CANCELLED wordcount 1", "job-3 JOB_STATE_SUCCEEDED wordcount 2", "job-4 JOB_STATE_PENDING wordcount 3",
 		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("restarted %d times: listed %q, want %q", restarted, got, want)

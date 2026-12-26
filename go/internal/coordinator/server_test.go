@@ -58,7 +58,7 @@ func TestSubmitJob(t *testing.T) {
 	s, _, id := newJob(t, 0)
 	st, err := s.GetJobStatus(ctx, &pb.GetJobStatusRequest{JobId: id})
 	if err != nil || st.GetReduceTasksTotal() != 2 || st.GetMapTasksTotal() != 1 ||
-		st.GetState() != pb.JobState_JOB_STATE_MAPPING {
+		st.GetState() != pb.JobState_JOB_STATE_PENDING {
 		t.Fatalf("status %v, %v; want 1 map, the default 2 reduces", st, err)
 	}
 	_, err = s.SubmitJob(ctx, &pb.SubmitJobRequest{Job: &pb.JobSpec{
@@ -94,18 +94,6 @@ func TestSubmitJob(t *testing.T) {
 		Program: "wordcount", Inputs: []string{in}, Output: used, NumReduceTasks: 1,
 	}})
 	assertCode(t, err, codes.AlreadyExists)
-}
-
-func TestOneJobAtATime(t *testing.T) {
-	s, _, _ := newJob(t, 1)
-	in := filepath.Join(t.TempDir(), "in.txt")
-	if err := os.WriteFile(in, []byte("x\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, err := s.SubmitJob(ctx, &pb.SubmitJobRequest{Job: &pb.JobSpec{
-		Program: "wordcount", Inputs: []string{in}, Output: "o", NumReduceTasks: 1,
-	}})
-	assertCode(t, err, codes.FailedPrecondition)
 }
 
 func TestRequestTask(t *testing.T) {
@@ -443,7 +431,7 @@ func TestHeartbeatActiveJobs(t *testing.T) {
 		t.Fatalf("active jobs %v, want [%s]", got, job)
 	}
 	s.mu.Lock()
-	s.end(s.active, "", time.Now())
+	s.end(active(s), "", time.Now())
 	s.mu.Unlock()
 	resp, _ = s.Heartbeat(ctx, &pb.HeartbeatRequest{WorkerId: w})
 	if resp.GetActiveJobs() == nil || len(resp.GetActiveJobs().GetJobIds()) != 0 {
@@ -462,7 +450,7 @@ func TestKeepJobs(t *testing.T) {
 	ids := []string{first}
 	for range 3 {
 		s.mu.Lock()
-		s.end(s.active, "", time.Now())
+		s.end(active(s), "", time.Now())
 		s.mu.Unlock()
 		sub, err := s.SubmitJob(ctx, &pb.SubmitJobRequest{Job: &pb.JobSpec{
 			Program: "wordcount", Inputs: []string{in}, Output: t.TempDir(), NumReduceTasks: 1,
@@ -482,7 +470,7 @@ func TestKeepJobs(t *testing.T) {
 		}
 	}
 	s.mu.Lock()
-	s.end(s.active, "", time.Now())
+	s.end(active(s), "", time.Now())
 	s.mu.Unlock()
 	if len(s.jobs) != 2 || len(s.order) != 2 {
 		t.Fatalf("idle coordinator kept %d jobs and %d ordered entries, want 2", len(s.jobs), len(s.order))
@@ -599,7 +587,7 @@ func TestHeartbeatProgress(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	fraction := func() float32 { return s.active.tasks.Fraction(m0, w) }
+	fraction := func() float32 { return active(s).tasks.Fraction(m0, w) }
 
 	beat(w, 0.25)
 	if got := fraction(); got != 0.25 {
@@ -609,14 +597,14 @@ func TestHeartbeatProgress(t *testing.T) {
 	if got := fraction(); got != 0.25 {
 		t.Fatalf("fraction %v after a late heartbeat of 0.1, want 0.25", got)
 	}
-	if got := s.active.tasks.maps[0].running[attempt.GetAttempt()].reported; !got.Equal(at) {
+	if got := active(s).tasks.maps[0].running[attempt.GetAttempt()].reported; !got.Equal(at) {
 		t.Errorf("reported at %v, want %v", got, at)
 	}
 	beat(other.GetWorkerId(), 0.75) // not its attempt: cancelled, not recorded
 	if got := fraction(); got != 0.25 {
 		t.Errorf("fraction %v after another worker reported 0.75, want 0.25", got)
 	}
-	if st := s.Status(); st.Workers[0].Progress[m0] != 0.25 {
+	if st := s.Status(); st.Workers[0].Progress[JobTask{active(s).id, m0}] != 0.25 {
 		t.Errorf("status progress %v, want 0.25", st.Workers[0].Progress)
 	}
 	if st := s.Status(); st.Workers[1].Progress != nil {

@@ -39,15 +39,20 @@ service CoordinatorService {
   // A client asks how a job is doing (§4.8: status information).
   rpc GetJobStatus(GetJobStatusRequest) returns (GetJobStatusResponse);
 
-  // A client stops the running job. Its workers hear it with their next
+  // A client stops a running job. Its workers hear it with their next
   // heartbeat, and its uncommitted files are removed. Cancelling a job that
   // was already cancelled succeeds, so a client may retry; one that ended
   // another way is FAILED_PRECONDITION, and an unknown one NOT_FOUND.
   rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
 
   // A client lists the jobs the coordinator remembers, in the order
-  // submitted: the running one, and the ended ones it still keeps.
+  // submitted: the running ones, and the ended ones it still keeps.
   rpc ListJobs(ListJobsRequest) returns (ListJobsResponse);
+
+  // A client reads what became of a job's task attempts, with their errors
+  // and the last lines their user code logged. The coordinator keeps this in
+  // memory only, so a restart forgets it.
+  rpc GetJobAttempts(GetJobAttemptsRequest) returns (GetJobAttemptsResponse);
 }
 
 message RegisterWorkerRequest {
@@ -133,6 +138,9 @@ message ReportTaskRequest {
     // The attempt failed.
     TaskFailure failure = 4;
   }
+  // The last lines the attempt's user code logged, at most 4 KiB. The
+  // coordinator does not write them to its log.
+  string log = 5;
 }
 
 message TaskSuccess {
@@ -228,8 +236,7 @@ message GetJobStatusRequest {
 // Overall state of a job.
 enum JobState {
   JOB_STATE_UNSPECIFIED = 0;
-  // Accepted, waiting for resources. Not produced yet: a job is MAPPING once
-  // it is submitted, even with no workers.
+  // Accepted, but no worker has been given a task of it yet.
   JOB_STATE_PENDING = 1;
   // Map tasks are running.
   JOB_STATE_MAPPING = 2;
@@ -294,7 +301,41 @@ message ListJobsResponse {
 message JobSummary {
   // Its state and progress, without its counters.
   GetJobStatusResponse status = 1;
-  // The program it runs, and where it writes, from its JobSpec.
+  // The program it runs, where it writes, and its priority, from its
+  // JobSpec.
   string program = 2;
   string output = 3;
+  int32 priority = 4;
+}
+
+message GetJobAttemptsRequest {
+  // ID from SubmitJobResponse.
+  string job_id = 1;
+}
+
+message GetJobAttemptsResponse {
+  // The job's most recent attempts, at most 512, in the order they started.
+  repeated JobAttempt attempts = 1;
+}
+
+// One attempt at one of a job's tasks.
+message JobAttempt {
+  TaskKind kind = 1;
+  uint32 index = 2;
+  uint32 attempt = 3;
+  // The worker it was given to.
+  string worker_id = 4;
+  // By the coordinator's clock; ended_at is unset while the attempt runs.
+  google.protobuf.Timestamp started_at = 5;
+  google.protobuf.Timestamp ended_at = 6;
+  // It started while another attempt of the task was running (§3.6).
+  bool backup = 7;
+  // Empty while it runs, then "completed", "failed", "superseded" (another
+  // attempt completed the task first), "lost" (its worker was lost) or
+  // "abandoned" (it was running when the job ended).
+  string outcome = 8;
+  // Why it failed, if it did.
+  string error = 9;
+  // The last lines its user code logged, if it has reported.
+  string log = 10;
 }

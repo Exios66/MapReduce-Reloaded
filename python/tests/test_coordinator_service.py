@@ -8,6 +8,7 @@ from test_coordinator_server import (
     FAILED,
     MAP,
     MAPPING,
+    PENDING,
     REDUCE,
     SUCCEEDED,
     Coordinator,
@@ -103,7 +104,7 @@ def test_cancel_job_log_fails(one_line, tmp_path):
     log.err = OSError("disk full")
     req = coordinator_pb2.CancelJobRequest(job_id=job)
     assert code(c.s.CancelJob, req) == grpc.StatusCode.UNAVAILABLE
-    assert c.s._active is not None and (tmp_path / "out" / TEMP_DIR).exists()
+    assert c.s._running and (tmp_path / "out" / TEMP_DIR).exists()
     assert code(c.s.ListJobs, coordinator_pb2.ListJobsRequest()) == grpc.StatusCode.UNAVAILABLE
 
 
@@ -126,7 +127,7 @@ def test_list_jobs(start, one_line, tmp_path):
         assert got == [
             ("job-2", CANCELLED, "wordcount", outs[1]),
             ("job-3", SUCCEEDED, "wordcount", outs[2]),
-            ("job-4", MAPPING, "wordcount", outs[3]),
+            ("job-4", PENDING, "wordcount", outs[3]),
         ]
         assert not any(j.status.HasField("counters") for j in list_jobs(c))
         c = start(Config(keep_jobs=2))
@@ -205,7 +206,7 @@ def test_replay_legacy_rules():
     assert c.status("job-1").state == SUCCEEDED
     with pytest.raises(ValueError, match="newer"):
         Server()._replay(legacy_log(99)[0])
-    with pytest.raises(ValueError, match="not the running job"):
+    with pytest.raises(ValueError, match="not a running job"):
         Server()._replay(log_pb2.LogRecord(job_cancelled=log_pb2.JobCancelled(job_id="job-9")))
 
 

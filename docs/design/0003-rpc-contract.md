@@ -85,8 +85,8 @@ The main design choices:
   comparable systems, e.g. the MIT 6.824 lab and Hadoop's TaskTracker
   heartbeats.
 - **REST/JSON:** easy to inspect by hand, but untyped, with no streaming and
-  no code generation. A REST facade for job submission arrives in Phase 6
-  (#52).
+  no code generation. A REST facade for job submission came in Phase 6
+  (#52, [ADR 0030](0030-job-service.md)).
 - **Cap'n Proto / Thrift:** viable, but gRPC has the best Go and Python
   support and the most familiar tooling.
 - **Generating with buf's remote plugins:** needs network access to the Buf

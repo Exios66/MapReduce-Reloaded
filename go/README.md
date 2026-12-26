@@ -15,8 +15,8 @@ go run ./cmd/mr run -local -m 3 -r 4 wordcount /tmp/wc '../testdata/corpus/*.txt
 
 | Command | What it does |
 | --- | --- |
-| [`mr`](cmd/mr/) | Runs jobs: `mr run -local` in one process, `mr submit` on a cluster, `mr status` for a job's state and counters |
-| [`coordinator`](cmd/coordinator/) | The paper's master (§3.2). Flags: `-addr` (default `:7070`), `-http` (status page and `/metrics`, default `:8080`), `-data-dir` (write-ahead log; without it a restart loses the job), `-backups` (default on), `-speculation` (`paper`, `late` or `off`: how backups start; default `paper`, or `off` with `-backups=false`; ADR 0019), `-keep-jobs` (ended jobs kept for `mr status`, default 100), `-max-task-failures` (default 8), `-log-format text\|json`, `-log-level debug\|info\|warn\|error` (default `info`) |
+| [`mr`](cmd/mr/) | Runs jobs: `mr run -local` in one process, `mr submit` on a cluster, `mr status` for a job's state and counters, `mr logs` for its errors |
+| [`coordinator`](cmd/coordinator/) | The paper's master (§3.2). Flags: `-addr` (default `:7070`), `-http` (status page and `/metrics`, default `:8080`), `-data-dir` (write-ahead log; without it a restart loses the jobs), `-api` (the job API at the `-http` address, off by default; ADR 0030), `-backups` (default on), `-speculation` (`paper`, `late` or `off`: how backups start; default `paper`, or `off` with `-backups=false`; ADR 0019), `-keep-jobs` (ended jobs kept for `mr status`, default 100), `-max-task-failures` (default 8), `-log-format text\|json`, `-log-level debug\|info\|warn\|error` (default `info`) |
 | [`worker`](cmd/worker/) | Runs tasks for a coordinator. Flags: `-coordinator`, `-listen` (serves map output, default `:7071`), `-advertise`, `-work-dir`, `-http` (serves `/metrics`), `-min-free-mib` (default 1024), `-python` (a Python with `mapreduce_reloaded`, to run Python job files; ADR 0029), `-log-format`, `-log-level` |
 
 The Dockerfile in [`deploy/docker`](../deploy/docker/) builds all three into one
@@ -53,7 +53,7 @@ for what each takes and gives.
 | `jobfile`, `udfhost` | Loads Go job files, interpreted by Yaegi (ADR 0015); runs job files in a process of their own, for workers in the other language (ADR 0029) |
 | `memlimit`, `rpcguard` | The container's memory limit, for the Go runtime; a recovered panic in one gRPC handler does not stop the process |
 | `wal`, `wire` | The write-ahead log; conversion between RPC messages and Go types |
-| `statusweb`, `promtext`, `logs` | Status page and `/metrics`; the Prometheus text format; structured logging |
+| `statusweb`, `restapi`, `promtext`, `logs` | Status page and `/metrics`; the job API over HTTP (ADR 0030); the Prometheus text format; structured logging |
 | `papermap` | Checks that every code path and test that `docs/paper-mapping.md` names exists |
 | `contract`, `e2e` | Test-only: the generated code against `proto/` and the Python wire format; the built commands run as separate processes on localhost |
 

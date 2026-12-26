@@ -4,4 +4,4 @@
 # docker compose -p mapreduce -f compose.yaml -f speculation-late.yaml up -d
 services:
   coordinator:
-    command: [coordinator, -addr, ":7070", -http, ":8080", -data-dir, /out/wal, -speculation=late]
+    command: [coordinator, -addr, ":7070", -http, ":8080", -api, -data-dir, /out/wal, -speculation=late]

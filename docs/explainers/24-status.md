@@ -14,7 +14,9 @@ them to predict how long a job would take and to find slow machines.
 | `/` | Jobs as compact cards, each linkable as `#job-<id>`: duration, state badge, map and reduce progress with a percentage, backup attempts, host- and zone-local map counts, key counters, all counters in a `<details>`, and errors; live workers with their zone, slots in use, heartbeat age and what each runs, with the percentage of its input each task reported done in the last heartbeat; lost workers and the tasks that had to run again. It updates every 2 seconds without reloading, can be paused, and follows the reader's light or dark color scheme; `?theme=dark` forces dark. | `statusweb/status.html` |
 | `/metrics` | `mr_workers`, `mr_job_tasks{job,kind,state}`, `mr_job_duration_seconds{job}`, `mr_job_backups{job,state}`, `mr_job_map_tasks_local{job,level}` and `mr_job_counter{job,name}`, in the Prometheus text format | `statusweb/metrics.go` |
 
-Both read `coordinator.Server.Status`, a copy of the coordinator's state
+With `-api`, the job API is at `/api/v1/jobs` ([explainer 27](27-job-service.md)).
+
+The page and the metrics read `coordinator.Server.Status`, a copy of the coordinator's state
 taken under its lock. Nothing in `statusweb` touches the lock.
 
 A job's duration is the time from when the coordinator accepted it to when

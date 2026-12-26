@@ -17,6 +17,7 @@ from mapreduce_reloaded.coordinator import Task, Worker, statusweb
 from mapreduce_reloaded.coordinator.server import (
     AttemptRange,
     Config,
+    JobTask,
     LostWorker,
     Server,
     Status,
@@ -26,6 +27,7 @@ from mapreduce_reloaded.gen.mapreduce.v1 import coordinator_pb2, types_pb2
 
 MAP = types_pb2.TASK_KIND_MAP
 M0 = Task(MAP, 0)
+J0 = JobTask("job-1", M0)
 
 # When the status was taken: job-1 has run for 2.5 s, and job-2 ran for
 # 90 s. job-3 was replayed from a log with no times.
@@ -77,12 +79,12 @@ STATUS = Status(
     workers=[
         WorkerStatus(
             Worker("w2", types_pb2.WorkerInfo(host="host-b", zone="zone-x", slots=4), AT - 3),
-            [M0],
-            {M0: 0.426},
+            [J0],
+            {J0: 0.426},
         ),
         WorkerStatus(Worker("w3", types_pb2.WorkerInfo(), 0.0), [], {}),
     ],
-    lost=[LostWorker("w1", AT, [M0])],
+    lost=[LostWorker("w1", AT, [J0])],
     attempts={
         "job-1": [
             AttemptRange(
@@ -156,8 +158,8 @@ def test_page(get):
         "host-b",
         "w3",
         "w1",
-        str(M0),
-        f"{M0}</span> 43%<br>",
+        str(J0),
+        f"{J0}</span> 43%<br>",
         "&lt;script&gt;",
         "prefers-color-scheme: dark",
         'id="job-job-1"',
@@ -300,7 +302,7 @@ def test_status_json(get):
     assert sorted(doc["workers"][0]) == sorted(
         ["id", "host", "zone", "slots", "last_seen", "running"]
     )
-    assert sorted(doc["workers"][0]["running"][0]) == ["progress", "task"]
+    assert sorted(doc["workers"][0]["running"][0]) == ["job", "progress", "task"]
     assert sorted(doc["lost"][0]) == ["at", "id", "tasks"]
     j1, j2, j3 = doc["jobs"]
     assert (j1["id"], j1["state"], j1["map_completed"], j1["map_total"]) == (
@@ -312,7 +314,9 @@ def test_status_json(get):
     assert j1["duration_seconds"] == 2.5 and j2["duration_seconds"] == 90
     assert j3["duration_seconds"] is None and j3["submitted_at"] is None
     assert j2["backup_wins"] == 1 and j2["map_zone_local"] == 2
-    assert doc["workers"][0]["running"][0]["task"] == str(M0)
+    run = doc["workers"][0]["running"][0]
+    assert (run["job"], run["task"]) == ("job-1", str(M0))
+    assert doc["lost"][0]["tasks"] == [f"job-1 {M0}"]
     assert doc["workers"][1]["last_seen"] is None
 
 
@@ -504,12 +508,12 @@ def test_server_status(tmp_path):
     assert st.at == AT + 3
     assert [j.job_id for j in st.jobs] == [job]
     seen = [(w.worker.id, w.worker.info.host, w.worker.last_seen, w.running) for w in st.workers]
-    assert seen == [(w1, "h1", AT, [M0]), (w2, "h2", AT + 2, [])]
+    assert seen == [(w1, "h1", AT, [JobTask(job, M0)]), (w2, "h2", AT + 2, [])]
     assert st.lost == []
     c.s.expire(106.0)  # w1 has been silent for 6 s
     st = c.s.status()
     assert [w.worker.id for w in st.workers] == [w2]
-    assert st.lost == [LostWorker(w1, AT + 3, [M0])]
+    assert st.lost == [LostWorker(w1, AT + 3, [JobTask(job, M0)])]
 
 
 def test_server_status_while_the_log_fails(tmp_path):

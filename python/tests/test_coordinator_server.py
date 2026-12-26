@@ -32,6 +32,7 @@ from mapreduce_reloaded.split import MAX_SPLITS
 from mapreduce_reloaded.wire import MAX_REDUCE_TASKS, input_split, path, uri, validate
 
 MAP, REDUCE = types_pb2.TASK_KIND_MAP, types_pb2.TASK_KIND_REDUCE
+PENDING = coordinator_pb2.JOB_STATE_PENDING
 MAPPING = coordinator_pb2.JOB_STATE_MAPPING
 REDUCING = coordinator_pb2.JOB_STATE_REDUCING
 SUCCEEDED = coordinator_pb2.JOB_STATE_SUCCEEDED
@@ -146,13 +147,13 @@ def new_job(tmp_path_factory):
 
 def end_active(s: Server, err=""):
     with s._mu:
-        s._end(s._active, err, s.now())
+        s._end(s._running[0], err, s.now())
 
 
 def test_submit_job(new_job, tmp_path):
     c, _, job = new_job(r=0)
     st = c.status(job)
-    assert (st.reduce_tasks_total, st.map_tasks_total, st.state) == (2, 1, MAPPING)
+    assert (st.reduce_tasks_total, st.map_tasks_total, st.state) == (2, 1, PENDING)
     assert st.submitted_at.seconds > 0 and not st.HasField("finished_at")
     s = c.s
     invalid = grpc.StatusCode.INVALID_ARGUMENT
@@ -248,23 +249,7 @@ def test_submit_job_output_setup_fails(tmp_path):
     )
     s = Server()
     assert code(s.SubmitJob, req) == grpc.StatusCode.FAILED_PRECONDITION
-    assert s._jobs == {} and s._active is None
-
-
-def test_one_job_at_a_time(new_job, tmp_path):
-    c, _, job = new_job()
-    req = coordinator_pb2.SubmitJobRequest(
-        job=types_pb2.JobSpec(
-            program="wordcount",
-            inputs=[write(tmp_path / "in")],
-            output=str(tmp_path / "o"),
-            num_reduce_tasks=1,
-        )
-    )
-    with pytest.raises(Aborted) as e:
-        c.s.SubmitJob(req, CTX)
-    assert e.value.code == grpc.StatusCode.FAILED_PRECONDITION
-    assert e.value.details == f"job {job} is still running"
+    assert s._jobs == {} and s._running == []
 
 
 def test_request_task(new_job):
@@ -406,7 +391,7 @@ def test_job_succeeds(new_job):
     assert st.state == SUCCEEDED and (st.map_tasks_completed, st.reduce_tasks_completed) == (1, 1)
     assert dict(st.counters.values) == {"maps": 2, "reduces": 3}
     assert st.finished_at.ToNanoseconds() == 1234_500_000_000
-    assert c.s._active is None and c.heartbeat(w).active_jobs.job_ids == []
+    assert c.s._running == [] and c.heartbeat(w).active_jobs.job_ids == []
     assert c.request(w).HasField("wait")
 
 
@@ -645,10 +630,10 @@ def test_heartbeat_cancels(new_job):
 def test_heartbeat_records_progress(new_job):
     # A heartbeat records the progress of the attempts that run on the worker,
     # and only those, at the coordinator's clock; it changes no scheduling.
-    c, w, _ = new_job(cfg=Config(now=lambda: 1234.5))
+    c, w, job = new_job(cfg=Config(now=lambda: 1234.5))
     other = c.register()
     attempt = c.request(w).map_task.attempt
-    tasks = c.s._active.tasks
+    tasks = c.s._running[0].tasks
     c.report_progress(w, attempt, 0.25)
     assert tasks.fraction(Task(MAP, 0), w) == 0.25
     c.report_progress(w, attempt, 0.1)  # arrived out of order
@@ -657,7 +642,7 @@ def test_heartbeat_records_progress(new_job):
     assert list(c.report_progress(other, attempt, 0.75).cancel) == [attempt]
     assert tasks.fraction(Task(MAP, 0), w) == 0.25
     st = c.s.status()
-    assert st.workers[0].progress == {Task(MAP, 0): 0.25}
+    assert st.workers[0].progress == {server.JobTask(job, Task(MAP, 0)): 0.25}
     assert st.workers[1].progress == {}
 
 
@@ -740,7 +725,7 @@ def test_expire(new_job):
     assert c.s.expire(time.monotonic() + 120) == [w]
     assert c.status(job).map_tasks_completed == 0  # the lost map output is redone
     lost = c.s._lost[-1]
-    assert lost.id == w and [str(t) for t in lost.tasks] == ["TASK_KIND_MAP 0"]
+    assert lost.id == w and [str(t) for t in lost.tasks] == [f"{job} TASK_KIND_MAP 0"]
     assert code(c.s.RequestTask, coordinator_pb2.RequestTaskRequest(worker_id=w)) == (
         grpc.StatusCode.NOT_FOUND
     )
@@ -1137,7 +1122,7 @@ def test_job_ids_continue_from_the_highest(new_job):
     rec.splits.add(uri="file:///x", length=1)
     with c.s._mu:
         c.s._submit(rec, 1.0)
-        c.s._end(c.s._active, "", 2.0)
+        c.s._end(c.s._running[0], "", 2.0)
         rec.job_id = "odd"
         c.s._submit(rec, 3.0)
     assert c.s._seq == 10  # job-9, then one more for the odd ID

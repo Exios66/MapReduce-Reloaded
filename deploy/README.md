@@ -19,7 +19,7 @@ and volumes, and the reasons, written for a reader new to Docker.
 
 | Service | Profile | `mem_limit` | `cpus` | Notes |
 | --- | --- | --- | --- | --- |
-| `coordinator` | default | 256 MB | — | gRPC on 18770 and the status page on 18780, both on loopback |
+| `coordinator` | default | 256 MB | — | gRPC on 18770, and the status page and the job API on 18780, both on loopback |
 | `worker` | default | 768 MB | 1 | 4 replicas, one per vCPU; scale with `--scale worker=N`; serves `/metrics` on 8081 inside the network |
 | `mr` | `tools` | 128 MB | — | Runs one CLI command, e.g. `docker compose ... run --rm mr submit ...` |
 | `s3` | `s3` | 256 MB | — | An S3-compatible store (VersityGW) that serves the corpus and keeps output |

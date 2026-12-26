@@ -23,7 +23,7 @@ func TestRPCServiceDescriptors(t *testing.T) {
 		streaming bool
 	}{
 		{mrpb.File_mapreduce_v1_coordinator_proto.Services().ByName("CoordinatorService"),
-			[]string{"RegisterWorker", "RequestTask", "ReportTask", "Heartbeat", "SubmitJob", "GetJobStatus", "CancelJob", "ListJobs"}, false},
+			[]string{"RegisterWorker", "RequestTask", "ReportTask", "Heartbeat", "SubmitJob", "GetJobStatus", "CancelJob", "ListJobs", "GetJobAttempts"}, false},
 		{mrpb.File_mapreduce_v1_shuffle_proto.Services().ByName("ShuffleService"), []string{"FetchPartition"}, true},
 	}
 	for _, tc := range cases {

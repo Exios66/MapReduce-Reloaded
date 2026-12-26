@@ -1,7 +1,7 @@
 """The coordinator's gRPC service, mirroring go/internal/coordinator/server.go.
 
-It runs one job at a time; a job submitted while another runs is rejected.
-All state is guarded by one lock (ADR 0006). Nothing slow runs under it:
+The jobs it runs share the workers (ADR 0030; see Server.RequestTask). All
+state is guarded by one lock (ADR 0006). Nothing slow runs under it:
 SubmitJob plans the input splits before locking.
 """
 
@@ -43,9 +43,9 @@ HEAL_EVERY = 1.0
 TEMP_DIR = "_temporary"
 
 # The JobSubmitted.rules of the jobs this coordinator accepts, as go's
-# currentRules: map output in shared storage survives its worker, and a job
-# ends with its last reduce task (ADR 0026).
-CURRENT_RULES = 1
+# currentRules: map output in shared storage survives its worker, a job ends
+# with its last reduce task (ADR 0026), and jobs overlap (ADR 0030).
+CURRENT_RULES = 2
 
 # How many lost workers the coordinator remembers, for the status page.
 MAX_LOST = 100
@@ -92,19 +92,21 @@ class Config:
     # prefer to run on (§3.4). It runs once per split, when the job is
     # submitted.
     locate: Callable[[types_pb2.InputSplit], list[str]] | None = None
-    # How long the job may hold back its map tasks from workers not on a
+    # How long a job may hold back its map tasks from workers not on a
     # host that holds their split (delay scheduling). Zero means never.
     locality_wait: float = 0.0
     # The write-ahead log: every change to a job or its tasks is appended to
     # it before any reply depends on it (§3.3).
     log: Log | None = None
-    # How many ended jobs stay in memory for GetJobStatus; older ones are
-    # forgotten, oldest first. Zero means all of them.
+    # How many ended jobs stay in memory for GetJobStatus; those that ended
+    # before them are forgotten, but never the newest job, whose number the
+    # next one follows. Zero means all of them.
     keep_jobs: int = 0
     # Fails the job once one task has failed this many times, with the last
     # error (#176). Attempts that could not fetch lost map output do not
     # count, but for a map task each loss of its output from shared storage
-    # does (ADR 0026). Zero means no limit.
+    # does (ADR 0026). Zero means no limit. A job keeps the limit it was
+    # submitted under, also if the coordinator restarts.
     max_task_failures: int = 0
     # Replaces time.time as the coordinator's clock, which dates its
     # decisions, for tests.
@@ -160,18 +162,35 @@ class RpcError(Exception):
         self.code = code
 
 
+class JobTask(NamedTuple):
+    """One task of one job."""
+
+    job: str  # its ID
+    task: Task
+
+    def __str__(self) -> str:
+        """Names the task after its job."""
+        return f"{self.job} {self.task}"
+
+
 class LostWorker(NamedTuple):
     """A worker declared dead, when, and the tasks that became idle."""
 
     id: str
     at: float
-    tasks: list[Task]
+    tasks: list[JobTask]
 
 
 # MAX_ATTEMPTS is the most attempts Status keeps for one job, as
 # go's maxAttempts. A job with more attempts shows only its most recent
 # ones, as the page says, so a status stays small for jobs of any size.
 MAX_ATTEMPTS = 512
+
+# How much of an attempt's log the coordinator keeps, in bytes, and of its
+# error, and how much log for a whole job: the oldest go first. So every attempt
+# it keeps fits in one gRPC reply. As Go's maxLog and maxJobLogs.
+MAX_LOG = 4 << 10
+MAX_JOB_LOGS = 256 << 10
 
 
 class AttemptRange(NamedTuple):
@@ -192,6 +211,8 @@ class AttemptRange(NamedTuple):
     # None while the attempt runs, then one of the OUTCOME_ values: how the
     # coordinator stopped counting on it, as go's AttemptRange.Outcome.
     outcome: str | None = None
+    error: str = ""  # why it failed, if it reported that it did
+    log: str = ""  # the last lines its user code logged, if it has reported
 
 
 OUTCOME_COMPLETED = "completed"  # its completion report was accepted
@@ -202,12 +223,12 @@ OUTCOME_LOST = "lost"  # its worker was declared lost
 
 class WorkerStatus(NamedTuple):
     """A live worker, last seen by the coordinator's clock (now), and the
-    tasks of the active job it is running, with the fraction of each one's
+    tasks it is running, job by job, with the fraction of each one's
     input the worker last reported processed."""
 
     worker: Worker
-    running: list[Task]
-    progress: dict[Task, float]
+    running: list[JobTask]
+    progress: dict[JobTask, float]
 
 
 class Status(NamedTuple):
@@ -231,14 +252,19 @@ class _Job:
     splits: list[types_pb2.InputSplit]
     tasks: TaskTable
     submitted: float | None
+    output: str  # where it writes, as _output_key
+    limit: int  # on a task's failures, as Config.max_task_failures
     counts: dict = field(default_factory=dict)  # of each task's accepted attempt
     placed: dict = field(default_factory=dict)  # locality of each attempt, by number
     ran: dict = field(default_factory=dict)  # locality of each task's accepted attempt
     since: float | None = None  # when the job began holding back tasks, if it has
     err: str = ""  # why the job failed, if it did
+    ended: bool = False  # it succeeded, failed or was cancelled
     stopped: bool = False  # a client cancelled it
     finished: float | None = None  # None while the job runs
     attempts: list[AttemptRange] = field(default_factory=list)  # of the job, in order
+    log_bytes: int = 0  # of the attempts' logs
+    turn: int = 0  # Server._turns when it was last given a worker
 
     def status(self) -> coordinator_pb2.GetJobStatusResponse:
         """Describes the job's progress."""
@@ -252,6 +278,8 @@ class _Job:
             state = coordinator_pb2.JOB_STATE_SUCCEEDED
         elif maps_done == len(self.splits):
             state = coordinator_pb2.JOB_STATE_REDUCING
+        elif not self.placed:
+            state = coordinator_pb2.JOB_STATE_PENDING
         backups, won = self.tasks.backups()
         near = {types_pb2.LOCALITY_HOST: 0, types_pb2.LOCALITY_ZONE: 0}
         for t, loc in self.ran.items():
@@ -276,6 +304,27 @@ class _Job:
         if self.finished is not None:
             resp.finished_at.FromNanoseconds(_ns(self.finished))
         return resp
+
+    def reported(self, t: Task, attempt: int, worker: str, err: str, text: str):
+        """Keeps what worker reported of the attempt at (t, attempt), also if
+        the coordinator had stopped counting on it: its error, if it failed,
+        and the end of its log."""
+        of = (t.kind, t.index, attempt, worker)
+        found = (
+            i for i, a in enumerate(self.attempts) if (a.kind, a.index, a.attempt, a.worker) == of
+        )
+        if (i := next(found, None)) is None:
+            return
+        # Either cut may split a character.
+        err = err.encode()[:MAX_LOG].decode(errors="ignore")
+        text = text.encode()[-MAX_LOG:].decode(errors="ignore")
+        self.log_bytes += len(text.encode()) - len(self.attempts[i].log.encode())
+        self.attempts[i] = self.attempts[i]._replace(error=err, log=text)
+        for k, a in enumerate(self.attempts):
+            if self.log_bytes <= MAX_JOB_LOGS:
+                break
+            self.log_bytes -= len(a.log.encode())
+            self.attempts[k] = a._replace(log="")
 
     def total(self) -> dict[str, int]:
         """Sums the counters of every task's accepted attempt, wrapping at
@@ -329,6 +378,15 @@ def remove_all(d: str):
         tries += 1
         if tries >= REMOVE_SPIN:
             time.sleep(0.001)
+
+
+def _output_key(output: str) -> str:
+    """Returns a job's output as a name that is the same for every way to
+    write it, and with every link this machine sees resolved."""
+    try:
+        return os.path.normpath("/" + os.path.realpath(os.path.abspath(path(output))).lstrip("/"))
+    except ValueError:
+        return output.rstrip("/")
 
 
 def _ns(t: float) -> int:
@@ -401,7 +459,10 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
         self._jobs: dict[str, _Job] = {}
         self._order: list[_Job] = []  # every job kept, in the order submitted
         self._seq = 0  # jobs submitted, for the next ID; never reused
-        self._active: _Job | None = None
+        self._running: list[_Job] = []  # those that have not ended, in the order submitted
+        self._ended: list[_Job] = []  # the ended ones kept, in the order they ended
+        self._turns = 0  # tasks given out, for _Job.turn
+        self._replaying = False  # recover is reading the log
         self._lost: list[LostWorker] = []  # since this process started
         self._stopping = False
         self._log_err: str | None = None  # why the log refused a record, if it has
@@ -454,7 +515,7 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
         log.info("coordinator log works again; recovered from it: %s", self._log_path)
         self._cfg.log = wal
         self._workers, self._jobs, self._order = n._workers, n._jobs, n._order
-        self._seq, self._active = n._seq, n._active
+        self._seq, self._running, self._ended = n._seq, n._running, n._ended
         self._log_err = None
 
     def close(self):
@@ -472,17 +533,21 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
         what memory holds."""
         with self._mu:
             at, tick = self.now(), self._clock()
-            running = self._active.tasks.running() if self._active is not None else {}
-            workers = []
+            workers = {}
             for w in self._workers.all():
                 w.last_seen = at - (tick - w.last_seen)  # heartbeats are timed by _clock
-                tasks = running.get(w.id, [])
-                progress = {t: self._active.tasks.fraction(t, w.id) for t in tasks}
-                workers.append(WorkerStatus(w, tasks, progress))
+                workers[w.id] = WorkerStatus(w, [], {})
+            for j in self._running:
+                for id, tasks in j.tasks.running().items():
+                    if (ws := workers.get(id)) is None:
+                        continue
+                    for t in tasks:
+                        ws.running.append(JobTask(j.id, t))
+                        ws.progress[JobTask(j.id, t)] = j.tasks.fraction(t, id)
             return Status(
                 at,
                 [j.status() for j in self._order],
-                workers,
+                list(workers.values()),
                 list(self._lost),
                 {j.id: list(j.attempts) for j in self._order},
             )
@@ -503,7 +568,7 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
     def expire(self, now: float) -> list[str]:
         """Declares dead workers last heard from more than worker_timeout
         seconds before now, on the monotonic clock, and returns their sorted
-        IDs. A zero timeout disables expiry. In the active job, their running
+        IDs. A zero timeout disables expiry. In every running job, their
         attempts stop and their completed map tasks whose output lived on the
         worker's disk become idle again. Tasks with another running attempt
         continue; map tasks with output in shared storage (ADR 0026) and
@@ -517,17 +582,16 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
             at = self.now()
             for w in dead:
                 reset = []
-                if self._active is not None:
+                if self._running:
                     try:
                         self._record(
                             log_pb2.LogRecord(worker_lost=log_pb2.WorkerLost(worker_id=w)), at
                         )
                     except RpcError as e:
                         log.error("logging a lost worker: worker %s: %s", w, e)
-                    reset = self._active.tasks.reset_worker(w)
-                    self._attempts_stopped(
-                        self._active, lambda a, w=w: a.worker == w, at, OUTCOME_LOST
-                    )
+                    for j in self._running:
+                        reset += [JobTask(j.id, t) for t in j.tasks.reset_worker(w)]
+                        self._attempts_stopped(j, lambda a, w=w: a.worker == w, at, OUTCOME_LOST)
                 self._lost = [*self._lost, LostWorker(w, at, reset)][-MAX_LOST:]
                 log.warning("worker lost: worker %s, %d tasks reset", w, len(reset))
             return dead
@@ -557,40 +621,39 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
         """Tells an unknown worker to register again, and a known one which
         of the attempts it runs to stop: those no longer running on it, such
         as a backup whose twin finished first (§3.6), or those of an ended
-        job. Known workers also receive the active job ID, or an empty list
+        job. Known workers also receive the IDs of the running jobs, none
         when idle, so they can prune ended jobs' map output."""
         with self._locked():
             worker = request.worker_id
             if not self._workers.heartbeat(worker, self._clock()):
                 return coordinator_pb2.HeartbeatResponse(reregister=True)
             resp = coordinator_pb2.HeartbeatResponse(active_jobs=coordinator_pb2.ActiveJobs())
-            if self._active is not None:
-                resp.active_jobs.job_ids.append(self._active.id)
+            resp.active_jobs.job_ids.extend(j.id for j in self._running)
             for p in request.running:
                 if not self._runs(p.attempt, worker):
                     resp.cancel.append(p.attempt)
                     continue
                 a = p.attempt
-                self._active.tasks.set_fraction(
+                self._jobs[a.task.job_id].tasks.set_fraction(
                     Task(a.task.kind, a.task.index), a.attempt, worker, p.fraction_done, self.now()
                 )
             return resp
 
     def _runs(self, attempt: types_pb2.TaskAttemptId, worker: str) -> bool:
-        """Reports whether attempt, of the active job, is running on worker."""
+        """Reports whether attempt, of a running job, is running on worker."""
         j = self._jobs.get(attempt.task.job_id)
         t = Task(attempt.task.kind, attempt.task.index)
-        return j is not None and j is self._active and j.tasks.runs(t, attempt.attempt, worker)
+        return j is not None and not j.ended and j.tasks.runs(t, attempt.attempt, worker)
 
     @_rpc
     def SubmitJob(self, request, context):
         """Validates the job, defaulting R to a multiple of the number of
-        workers (§3.5), and plans its map tasks. On success it makes the job
-        active and returns its ID. Errors are InvalidArgument for invalid
-        jobs or input planning failures, AlreadyExists if the output already
-        holds job output, FailedPrecondition if another job is running or
-        output setup fails, and Unavailable if recording the submission
-        fails. Exceptions other than RpcError from Config.locate propagate."""
+        workers (§3.5), and plans its map tasks. On success the job runs,
+        beside any others, and its ID is returned. Errors are InvalidArgument
+        for invalid jobs or input planning failures, AlreadyExists if the
+        output already holds job output or another running job writes there,
+        FailedPrecondition if output setup fails, and Unavailable if recording
+        the submission fails. Exceptions other than RpcError from Config.locate propagate."""
         if not request.HasField("job"):
             raise RpcError(grpc.StatusCode.INVALID_ARGUMENT, "no job")
         m = types_pb2.JobSpec()
@@ -615,10 +678,17 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
             for s in splits:
                 s.locations.extend(self._cfg.locate(s))
 
+        key = _output_key(m.output)
+        if TEMP_DIR in key.split("/"):
+            raise RpcError(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                f"the output {m.output} is in a {TEMP_DIR} directory, "
+                "which a job deletes when it ends",
+            )
         with self._locked():
-            if self._active is not None:
+            if (j := self._writer(key)) is not None:
                 raise RpcError(
-                    grpc.StatusCode.FAILED_PRECONDITION, f"job {self._active.id} is still running"
+                    grpc.StatusCode.ALREADY_EXISTS, f"job {j.id} is still writing to {m.output}"
                 )
             output = path(m.output)
             # Under the lock, so no job finishes in between.
@@ -635,6 +705,7 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
                 job=m,
                 splits=splits,
                 rules=CURRENT_RULES,
+                max_task_failures=max(0, self._cfg.max_task_failures),
             )
             now = self.now()
             self._record(log_pb2.LogRecord(job_submitted=rec), now)
@@ -654,65 +725,78 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
             )
 
     def _submit(self, rec: log_pb2.JobSubmitted, at: float | None):
-        """Makes the job rec describes, submitted at at, the active one,
-        advances the job sequence, and forgets old jobs per keep_jobs."""
+        """Starts the job rec describes, submitted at at, and advances the job
+        sequence."""
         j = _Job(
             id=rec.job_id,
             spec=rec.job,
             splits=list(rec.splits),
             tasks=TaskTable(len(rec.splits), rec.job.num_reduce_tasks),
             submitted=at,
+            output=_output_key(rec.job.output),
+            limit=rec.max_task_failures
+            if rec.HasField("max_task_failures")
+            else self._cfg.max_task_failures,
         )
         j.tasks.legacy = rec.rules == 0
-        self._jobs[j.id] = self._active = j
+        self._jobs[j.id] = j
         self._order.append(j)
+        self._running.append(j)
         # From the ID, not a count: a compacted log no longer holds every job.
         try:
             n = int(j.id.removeprefix("job-"))
         except ValueError:
             n = 0
         self._seq = max(self._seq + 1, n)
-        self._forget()
+
+    def _writer(self, key: str) -> _Job | None:
+        """Returns the running job whose output is that of key, if any."""
+        return next((j for j in self._running if j.output == key), None)
 
     def _forget(self):
-        """Drops the oldest ended jobs beyond keep_jobs. The active job, the
-        newest, is never dropped."""
-        keep = self._cfg.keep_jobs
-        limit = keep + (self._active is not None)
-        dropped = False
-        while keep > 0 and len(self._order) > limit and self._order[0] is not self._active:
-            del self._jobs[self._order.pop(0).id]
-            dropped = True
-        if dropped:
-            self._compact()
+        """Drops the ended jobs beyond keep_jobs, those that ended first, and
+        their records from the log. It keeps the newest job, so that a restart
+        from the log does not give out its ID again. It does nothing during a
+        replay, which needs each job until its last record."""
+        n = len(self._ended) - self._cfg.keep_jobs
+        if self._cfg.keep_jobs <= 0 or n <= 0 or self._replaying:
+            return
+        gone = [j for j in self._ended[:n] if j is not self._order[-1]]
+        if not gone:
+            return
+        for j in gone:
+            del self._jobs[j.id]
+        self._ended = [j for j in self._ended if j.id in self._jobs]
+        self._order = [j for j in self._order if j.id in self._jobs]
+        self._compact()
 
     def _compact(self):
         """Rewrites the log with the records of the jobs still kept, so its
         size follows keep_jobs rather than every job ever run (#178), as Go's
         compact. It keeps every Restarted record, which recover counts to
-        name workers, and a WorkerLost record only if the job submitted
-        before it is kept: jobs run one at a time, so that is the job it
-        applied to, if any. A failure is logged; the log is either unchanged
+        name workers, and a WorkerLost record only if a job submitted before
+        it is kept, which it may have applied to. A failure is logged; the log is either unchanged
         or, if the failure came after its replacement, refuses further
         records, which stops the coordinator taking new decisions."""
         compact = getattr(self._cfg.log, "compact", None)
         if compact is None or self._cfg.keep_jobs <= 0:
             return
-        last = ""
+        earlier = False  # a job kept was submitted before
 
         def keep(b: bytes) -> bool:
-            nonlocal last
+            nonlocal earlier
             rec = log_pb2.LogRecord.FromString(b)
             kind = rec.WhichOneof("record")
             if kind == "job_submitted":
-                last = rec.job_submitted.job_id
-                return last in self._jobs
+                kept = rec.job_submitted.job_id in self._jobs
+                earlier = earlier or kept
+                return kept
             if kind == "task_assigned":
                 return rec.task_assigned.attempt.task.job_id in self._jobs
             if kind == "task_reported":
                 return rec.task_reported.attempt.task.job_id in self._jobs
             if kind == "worker_lost":
-                return last in self._jobs
+                return earlier
             if kind == "job_cancelled":
                 return rec.job_cancelled.job_id in self._jobs
             return True  # Restarted, and anything newer: keep what is not understood
@@ -739,16 +823,17 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
         elif kind == "task_assigned":
             a = rec.task_assigned
             id = a.attempt
-            if self._active is None or self._active.id != id.task.job_id:
-                raise ValueError(f"coordinator log: {id} assigned outside the running job")
+            j = self._jobs.get(id.task.job_id)
+            if j is None or j.ended:
+                raise ValueError(f"coordinator log: {id} assigned outside a running job")
             t = Task(id.task.kind, id.task.index)
             try:
-                attempt = self._active.tasks.assign(t, a.worker_id, at or 0.0)
+                attempt = j.tasks.assign(t, a.worker_id, at or 0.0)
                 if attempt != id.attempt:
                     raise ValueError(f"replayed as attempt {attempt}")
             except ValueError as e:
                 raise ValueError(f"coordinator log: assigning {id}: {e}") from e
-            self._active.placed.setdefault(t, []).append(a.locality)
+            j.placed.setdefault(t, []).append(a.locality)
         elif kind == "task_reported":
             job = rec.task_reported.attempt.task.job_id
             j = self._jobs.get(job)
@@ -761,29 +846,33 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
             if ended:  # the coordinator may have died before cleaning up
                 self._replay_ended.append(j)
         elif kind == "worker_lost":
-            if self._active is not None:
-                self._active.tasks.reset_worker(rec.worker_lost.worker_id)
+            for j in self._running:
+                j.tasks.reset_worker(rec.worker_lost.worker_id)
         elif kind == "job_cancelled":
             job = rec.job_cancelled.job_id
-            if self._active is None or self._active.id != job:
-                raise ValueError(
-                    f'coordinator log: cancel of "{job}", which is not the running job'
-                )
-            self._replay_ended.append(self._active)
-            self._cancel(self._active, at)
+            j = self._jobs.get(job)
+            if j is None or j.ended:
+                raise ValueError(f'coordinator log: cancel of "{job}", which is not a running job')
+            self._replay_ended.append(j)
+            self._cancel(j, at)
         elif kind == "restarted":
-            if self._active is not None:
-                self._active.tasks.stop_all()
+            for j in self._running:
+                j.tasks.stop_all()
         else:
             raise ValueError(f"coordinator log: unknown record {rec}")
 
     @_rpc
     def RequestTask(self, request, context):
-        """Hands an idle worker its next task: map tasks first, the nearest
-        to their input (§3.4), reduce tasks once every map task has completed
-        (§3.1), then backup attempts if enabled (§3.6, or LATE). It returns a wait
-        instruction when no task is ready or the worker cannot run the job
-        (ADR 0027), or a shutdown instruction after shutdown. A paused worker
+        """Hands an idle worker its next task: a job's map tasks first, the
+        nearest to their input (§3.4), and its reduce tasks once every map
+        task has completed (§3.1). Among the jobs the worker can run (ADR
+        0027), those of the highest priority come first, and of these the one
+        with the fewest running attempts, then the one that has waited longest
+        since it was given a worker, so that equal jobs share the workers (ADR
+        0030). Once no job has a task that nobody runs,
+        it hands out backup attempts if enabled (§3.6, or LATE), in the same
+        order of jobs. It returns a wait instruction when there is none of
+        these, or a shutdown instruction after shutdown. A paused worker
         receives only wait or shutdown instructions. Errors are NotFound for
         an unknown worker, Internal if assigning a task fails, or Unavailable
         if recording it fails."""
@@ -797,36 +886,56 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
                 return coordinator_pb2.RequestTaskResponse(
                     shutdown=coordinator_pb2.ShutdownInstruction()
                 )
-            j = self._active
-            info = self._worker_info(worker)
-            if j is not None and not request.paused and not missing(info, j.spec):
-                backup = False
-                t = j.tasks.next(lambda i: locality(j.splits[i], info))
-                if t is not None and self._hold_back(t, info, tick):
-                    t = None
-                elif t is None and self._cfg.effective_speculation() == SPECULATION_PAPER:
-                    t, backup = j.tasks.backup(worker), True
-                elif t is None and self._cfg.effective_speculation() == SPECULATION_LATE:
-                    t, backup = (
-                        j.tasks.late_backup(
-                            worker, now, self._cfg.late_params(), len(self._workers)
-                        ),
-                        True,
-                    )
-                if t is not None:
-                    return self._assign(t, worker, now, backup)
+            if not request.paused:
+                picked = self._pick(worker, now, tick)
+                if picked is not None:
+                    j, t, backup = picked
+                    return self._assign(j, t, worker, now, backup)
             resp = coordinator_pb2.RequestTaskResponse(wait=coordinator_pb2.WaitInstruction())
             resp.wait.retry_after.FromNanoseconds(int(self._cfg.retry_after * 1e9))
             return resp
 
+    def _pick(self, worker: str, now: float, tick: float) -> tuple[_Job, Task, bool] | None:
+        """Returns the job and the task to give worker at now, tick by the
+        monotonic clock, and whether it is a backup attempt, or None if there
+        is nothing for it to do."""
+        info = self._worker_info(worker)
+        jobs = self._runnable(info)
+        held_back = set()  # the IDs of jobs with a task that no one runs yet
+        for j in jobs:
+            t = j.tasks.next(lambda i, j=j: locality(j.splits[i], info))
+            if t is not None:
+                if not self._hold_back(j, t, info, tick):
+                    return j, t, False
+                held_back.add(j.id)
+        mode = self._cfg.effective_speculation()
+        for j in jobs:
+            if j.id in held_back:
+                continue
+            t = None
+            if mode == SPECULATION_PAPER:
+                t = j.tasks.backup(worker)
+            elif mode == SPECULATION_LATE:
+                t = j.tasks.late_backup(worker, now, self._cfg.late_params(), len(self._workers))
+            if t is not None:
+                return j, t, True
+        return None
+
+    def _runnable(self, info: types_pb2.WorkerInfo | None) -> list[_Job]:
+        """Returns the running jobs that a worker as info describes can run, in
+        the order it is to look for a task in them."""
+        jobs = [j for j in self._running if not missing(info, j.spec)]
+        if len(jobs) < 2:
+            return jobs
+        return sorted(jobs, key=lambda j: (-j.spec.priority, j.tasks.attempts_running(), j.turn))
+
     def _assign(
-        self, t: Task, worker: str, now: float, backup: bool = False
+        self, j: _Job, t: Task, worker: str, now: float, backup: bool = False
     ) -> coordinator_pb2.RequestTaskResponse:
-        """Starts an attempt at t, a task of the active job, on worker at now
-        (Unix seconds), and returns its map or reduce assignment. Raises
-        RpcError with Internal if assignment fails or Unavailable if recording
-        fails. An error does not roll back the attempt."""
-        j = self._active
+        """Starts an attempt at t, a task of j, on worker at now (Unix seconds),
+        and returns its map or reduce assignment. Raises RpcError with
+        Internal if assignment fails or Unavailable if recording fails. An
+        error does not roll back the attempt."""
         try:
             attempt = j.tasks.assign(t, worker, now)
         except ValueError as e:
@@ -838,6 +947,8 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
         rec = log_pb2.TaskAssigned(attempt=id, worker_id=worker)
         if t.kind == MAP:
             rec.locality = locality(j.splits[t.index], self._worker_info(worker))
+        self._turns += 1
+        j.turn = self._turns
         j.placed.setdefault(t, []).append(rec.locality)
         self._attempt(j, t, attempt, worker, now, backup)
         self._record(log_pb2.LogRecord(task_assigned=rec), now)
@@ -853,13 +964,12 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
             )
         )
 
-    def _hold_back(self, t: Task, info, now: float) -> bool:
+    def _hold_back(self, j: _Job, t: Task, info, now: float) -> bool:
         """Reports whether a worker should wait, as of now by the monotonic
-        clock, rather than run t, the nearest task to it, because t is a map
+        clock, rather than run t, the task of j nearest to it, because t is a map
         task whose split is on other hosts. The job holds such tasks back for
         at most locality_wait at a time: the wait starts when it first holds
         one back, and ends when it starts one on a host that holds its split."""
-        j = self._active
         if t.kind != MAP or not self._cfg.locality_wait:
             return False
         if locality(j.splits[t.index], info) in (
@@ -901,6 +1011,10 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
                 accepted, ended = self._report(j, request, now)
             except ValueError as e:
                 raise RpcError(grpc.StatusCode.INVALID_ARGUMENT, str(e)) from e
+            id = request.attempt
+            t = Task(id.task.kind, id.task.index)
+            j.reported(t, id.attempt, request.worker_id, request.failure.message, request.log)
+            request.ClearField("log")  # the log holds decisions, and not users' data
             self._record(log_pb2.LogRecord(task_reported=request), now)
             if ended:
                 j.cleanup()
@@ -911,7 +1025,7 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
         once a job holds MAX_ATTEMPTS, history drops its oldest start: the
         page's timeline loses its left edge instead of wrongly shifting."""
         if len(j.attempts) == MAX_ATTEMPTS:
-            del j.attempts[0]
+            j.log_bytes -= len(j.attempts.pop(0).log.encode())
         j.attempts.append(
             AttemptRange(
                 kind=t.kind,
@@ -951,7 +1065,7 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
         its task and whether it ended the job. A report for an ended job
         changes nothing: its outcome and progress are final. Raises
         ValueError for invalid tasks or map outputs."""
-        if self._active is not j:
+        if j.ended:
             return False, False
         id = req.attempt
         t = Task(id.task.kind, id.task.index)
@@ -967,13 +1081,9 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
                 pass
             elif f.fatal:
                 self._end(j, f"{t} cannot run: {f.message}", at)
-            elif (
-                self._cfg.max_task_failures > 0
-                and n >= self._cfg.max_task_failures
-                and not f.HasField("lost_output")
-            ):
+            elif j.limit > 0 and n >= j.limit and not f.HasField("lost_output"):
                 self._end(j, f"{t} failed {n} times; the last error: {f.message}", at)
-            elif 0 < self._cfg.max_task_failures <= self._lost_shared(j, f):
+            elif 0 < j.limit <= self._lost_shared(j, f):
                 m = Task(MAP, f.lost_output.map_index)
                 self._end(
                     j,
@@ -983,7 +1093,7 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
                 )
             elif limit is not None and j.tasks.skipped() > limit:
                 self._end(j, f"more than {limit} bad records to skip", at)
-            return False, self._active is not j
+            return False, j.ended
         accepted = j.tasks.complete(t, id.attempt, req.worker_id, req.success.outputs, at)
         if accepted:
             self._attempt_end(j, t, id.attempt, at, OUTCOME_COMPLETED)
@@ -996,7 +1106,7 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
             j.ran[t] = j.placed[t][id.attempt]
             if j.tasks.done():
                 self._end(j, "", at)
-        return accepted, self._active is not j
+        return accepted, j.ended
 
     def _lost_shared(self, j: _Job, f: coordinator_pb2.TaskFailure) -> int:
         """Returns how often the map task whose output f could not read has
@@ -1007,12 +1117,13 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
         return j.tasks.failures(Task(MAP, f.lost_output.map_index))
 
     def _end(self, j: _Job, err: str, at: float | None):
-        """Ends j at at if it is the active job: it failed with err, or
+        """Ends j at at if it is still running: it failed with err, or
         succeeded if err is empty. The caller cleans up j's output."""
-        if self._active is not j:
+        if j.ended:
             return
-        j.err, j.finished = err, at
-        self._active = None
+        j.err, j.finished, j.ended = err, at, True
+        self._running.remove(j)
+        self._ended.append(j)
         self._forget()
 
     @_rpc
@@ -1027,7 +1138,7 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
 
     @_rpc
     def CancelJob(self, request, context):
-        """Stops the running job (ADR 0028). The cancel is logged before
+        """Stops a running job (ADR 0028). The cancel is logged before
         anything changes, so one that returns Unavailable has not happened.
         The job's attempts stop with their workers' next heartbeats, whose
         reports it ignores, and its temporary files are removed; part files
@@ -1041,7 +1152,7 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
             if j is None:
                 raise RpcError(grpc.StatusCode.NOT_FOUND, f'unknown job "{request.job_id}"')
             if not j.stopped:
-                if self._active is not j:
+                if j.ended:
                     raise RpcError(
                         grpc.StatusCode.FAILED_PRECONDITION, f"job {j.id} has already ended"
                     )
@@ -1054,7 +1165,7 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
             return coordinator_pb2.CancelJobResponse(status=j.status())
 
     def _cancel(self, j: _Job, at: float | None):
-        """Ends j, the active job, at at, as a client asked. The caller cleans
+        """Ends j, a running job, at at, as a client asked. The caller cleans
         up j's output."""
         j.stopped = True
         self._end(j, "", at)
@@ -1067,9 +1178,41 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
         with self._locked():
             resp = coordinator_pb2.ListJobsResponse()
             for j in self._order:
-                s = resp.jobs.add(program=j.spec.program, output=j.spec.output)
+                s = resp.jobs.add(
+                    program=j.spec.program, output=j.spec.output, priority=j.spec.priority
+                )
                 s.status.CopyFrom(j.status())
                 s.status.ClearField("counters")
+            return resp
+
+    @_rpc
+    def GetJobAttempts(self, request, context):
+        """Returns what became of a job's attempts, with their errors and the
+        last lines their user code logged, as far as this process has seen
+        them. Errors are NotFound for an unknown or forgotten job, and
+        Unavailable while the log refuses records."""
+        with self._locked():
+            j = self._jobs.get(request.job_id)
+            if j is None:
+                raise RpcError(grpc.StatusCode.NOT_FOUND, f'unknown job "{request.job_id}"')
+            resp = coordinator_pb2.GetJobAttemptsResponse()
+            for a in j.attempts:
+                if a.ended is None and j.ended:  # its job ended without hearing from it
+                    a = a._replace(ended=j.finished, outcome="abandoned")
+                r = resp.attempts.add(
+                    kind=a.kind,
+                    index=a.index,
+                    attempt=a.attempt,
+                    worker_id=a.worker,
+                    backup=a.backup,
+                    outcome=a.outcome or "",
+                    error=a.error,
+                    log=a.log,
+                )
+                if a.started is not None:
+                    r.started_at.FromNanoseconds(_ns(a.started))
+                if a.ended is not None:
+                    r.ended_at.FromNanoseconds(_ns(a.ended))
             return resp
 
     def _record(self, rec: log_pb2.LogRecord, at: float):

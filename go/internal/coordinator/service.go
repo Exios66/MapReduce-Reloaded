@@ -15,7 +15,7 @@ import (
 	"github.com/exios66/mapreduce-reloaded/go/internal/wire"
 )
 
-// CancelJob stops the running job (ADR 0028). The cancel is logged before
+// CancelJob stops a running job (ADR 0028). The cancel is logged before
 // anything changes, so one that returns Unavailable has not happened. The
 // job's attempts stop with their workers' next heartbeats, whose reports it
 // ignores, and its temporary files are removed; part files that finished
@@ -34,7 +34,7 @@ func (s *Server) CancelJob(_ context.Context, req *pb.CancelJobRequest) (*pb.Can
 	case !ok:
 		return nil, status.Errorf(codes.NotFound, "unknown job %q", req.GetJobId())
 	case j.stopped:
-	case s.active != j:
+	case j.ended:
 		return nil, status.Errorf(codes.FailedPrecondition, "job %s has already ended", j.id)
 	default:
 		now := s.now()
@@ -48,7 +48,7 @@ func (s *Server) CancelJob(_ context.Context, req *pb.CancelJobRequest) (*pb.Can
 	return &pb.CancelJobResponse{Status: j.status()}, nil
 }
 
-// cancel ends j, the active job, at at, as a client asked. The caller cleans
+// cancel ends j, a running job, at at, as a client asked. The caller cleans
 // up j's output.
 func (s *Server) cancel(j *job, at time.Time) {
 	j.stopped = true
@@ -68,7 +68,35 @@ func (s *Server) ListJobs(context.Context, *pb.ListJobsRequest) (*pb.ListJobsRes
 	for _, j := range s.order {
 		st := j.status()
 		st.Counters = nil
-		resp.Jobs = append(resp.Jobs, &pb.JobSummary{Status: st, Program: j.spec.GetProgram(), Output: j.spec.GetOutput()})
+		resp.Jobs = append(resp.Jobs, &pb.JobSummary{Status: st, Program: j.spec.GetProgram(), Output: j.spec.GetOutput(), Priority: j.spec.GetPriority()})
+	}
+	return resp, nil
+}
+
+// GetJobAttempts returns what became of a job's attempts, with their errors
+// and the last lines their user code logged, as far as this process has seen
+// them. It returns NotFound for an unknown or forgotten job, and Unavailable
+// while the log refuses records.
+func (s *Server) GetJobAttempts(_ context.Context, req *pb.GetJobAttemptsRequest) (*pb.GetJobAttemptsResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.failed(); err != nil {
+		return nil, err
+	}
+	j, ok := s.jobs[req.GetJobId()]
+	if !ok {
+		return nil, status.Errorf(codes.NotFound, "unknown job %q", req.GetJobId())
+	}
+	resp := &pb.GetJobAttemptsResponse{}
+	for _, a := range j.attempts {
+		if a.Ended.IsZero() && j.ended { // its job ended without hearing from it
+			a.Ended, a.Outcome = j.finished, "abandoned"
+		}
+		resp.Attempts = append(resp.Attempts, &pb.JobAttempt{
+			Kind: a.Kind, Index: a.Index, Attempt: a.Attempt, WorkerId: a.Worker,
+			StartedAt: timestamp(a.Started), EndedAt: timestamp(a.Ended), Backup: a.Backup,
+			Outcome: a.Outcome, Error: a.Error, Log: a.Log,
+		})
 	}
 	return resp, nil
 }
