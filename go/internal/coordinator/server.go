@@ -391,15 +391,19 @@ func (s *Server) SubmitJob(ctx context.Context, req *pb.SubmitJobRequest) (*pb.S
 	heals := s.heals
 	s.mu.Unlock() // the storage may be slow
 	taken := mrtask.CheckOutput(ctx, spec.Output)
-	if taken == nil {
-		err = mrtask.Setup(ctx, spec.Output)
-	}
 	s.mu.Lock()
 	if taken != nil {
 		return nil, status.Error(codes.AlreadyExists, taken.Error())
 	}
-	if err != nil {
-		return nil, status.Error(codes.FailedPrecondition, err.Error())
+	id := ""
+	for id != s.nextID() { // again if another job took the ID meanwhile
+		id = s.nextID()
+		s.mu.Unlock()
+		err = mrtask.Setup(ctx, spec.Output, id)
+		s.mu.Lock()
+		if err != nil {
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		}
 	}
 	if err := s.failed(); err != nil {
 		return nil, err
@@ -409,7 +413,7 @@ func (s *Server) SubmitJob(ctx context.Context, req *pb.SubmitJobRequest) (*pb.S
 		// removed what Setup made.
 		return nil, status.Error(codes.Unavailable, "the coordinator recovered from a log failure meanwhile; submit the job again")
 	}
-	rec := &pb.JobSubmitted{JobId: fmt.Sprintf("job-%s%d", s.cfg.IDPrefix, s.seq+1), Job: m, Splits: splits, Rules: currentRules,
+	rec := &pb.JobSubmitted{JobId: id, Job: m, Splits: splits, Rules: currentRules,
 		MaxTaskFailures: proto.Uint32(uint32(max(0, s.cfg.MaxTaskFailures)))}
 	now := s.now()
 	if err := s.record(&pb.LogRecord{Record: &pb.LogRecord_JobSubmitted{JobSubmitted: rec}}, now); err != nil {
@@ -422,6 +426,9 @@ func (s *Server) SubmitJob(ctx context.Context, req *pb.SubmitJobRequest) (*pb.S
 	s.warnUnrunnable(rec.GetJobId(), m)
 	return &pb.SubmitJobResponse{JobId: rec.GetJobId()}, nil
 }
+
+// nextID returns the ID of the next job to be submitted.
+func (s *Server) nextID() string { return fmt.Sprintf("job-%s%d", s.cfg.IDPrefix, s.seq+1) }
 
 // currentRules is the JobSubmitted.rules of the jobs this coordinator
 // accepts: map output in shared storage survives its worker, a job ends
@@ -1044,6 +1051,19 @@ func (s *Server) Close() error {
 		return c.Close()
 	}
 	return nil
+}
+
+// setup makes the directory for the temporary files of j, a running job, if a
+// coordinator that did not make one for each job accepted it. An error is
+// only logged: the job's attempts then fail, and say why.
+func (j *job) setup() {
+	path, err := wire.Path(j.spec.GetOutput())
+	if err == nil {
+		err = mrtask.Setup(context.Background(), path, j.id)
+	}
+	if err != nil {
+		slog.Warn("setting up job output", "job", j.id, "err", err)
+	}
 }
 
 // cleanup removes what dead or failed reduce attempts left in the job's

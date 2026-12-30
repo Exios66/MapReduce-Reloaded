@@ -637,6 +637,29 @@ def test_too_many_counters_fail_the_task(scripted, tmp_path, monkeypatch):
     assert "counters" in got.reported[0].failure.message
 
 
+def test_cancelled_job_cannot_touch_the_next(cluster, expected, tmp_path):
+    """An attempt of a cancelled job that has not yet heard so commits nothing
+    to the output that the next job writes to."""
+    gate = Gate()
+
+    @reducer
+    def r(ctx, key, values):
+        gate.hold(ctx)
+        ctx.side_output("late").write(key)
+        yield key, b"late"
+
+    # No heartbeat tells the worker.
+    c = cluster(programs={"late": Program(wc_map, r)}, heartbeat_interval=60, worker_timeout=3600)
+    job = c.submit("late", use_combiner=False)
+    assert gate.reached.wait(30)
+    c.workers[0].stub.CancelJob(coordinator_pb2.CancelJobRequest(job_id=job))
+    next = c.submit()
+    gate.open.set()  # the worker takes the next job's tasks after this one
+    c.wait(next)
+    expected()
+    assert not (tmp_path / "out" / "late").exists()
+
+
 @pytest.mark.parametrize("kind", ["map", "reduce"])
 @pytest.mark.parametrize(
     "names",

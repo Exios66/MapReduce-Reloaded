@@ -1038,7 +1038,7 @@ def test_cleanup_tolerates_missing_or_broken_temp(new_job, caplog):
     c, _, job = new_job()
     j = c.s._jobs[job]
     temp = os.path.join(path(j.spec.output), TEMP_DIR)
-    os.rmdir(temp)
+    shutil.rmtree(temp)
     j.cleanup()  # already gone
     with open(temp, "w"):
         pass  # a file, which rmtree refuses
@@ -1182,7 +1182,7 @@ def test_cleanup_logs_the_error(new_job, caplog):
     c, _, job = new_job()
     j = c.s._jobs[job]
     temp = os.path.join(path(j.spec.output), TEMP_DIR)
-    os.rmdir(temp)
+    shutil.rmtree(temp)
     with open(temp, "w"):
         pass
     j.cleanup()

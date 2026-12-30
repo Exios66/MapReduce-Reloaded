@@ -67,7 +67,7 @@ func TestReduceMemoryBounded(t *testing.T) {
 		return m.HeapAlloc
 	}
 	spec := api.JobSpec{Output: filepath.Join(t.TempDir(), "out"), R: 1, OutputFormat: "kv"}
-	if err := Setup(t.Context(), spec.Output); err != nil {
+	if err := Setup(t.Context(), spec.Output, ""); err != nil {
 		t.Fatal(err)
 	}
 	var base, peak uint64

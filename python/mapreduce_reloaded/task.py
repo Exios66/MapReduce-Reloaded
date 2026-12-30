@@ -36,7 +36,8 @@ SKIPPED_RECORDS = "skipped.records"
 # Readers of the output skip it, as they skip every name starting with "_".
 # The job creates it with setup and removes it with cleanup; attempts never
 # create it, so one that runs after the job has finished fails and leaves
-# nothing behind.
+# nothing behind. What an attempt commits is in a directory of its job's own in
+# there, so that this also holds once another job has set up the same output.
 TEMP_DIR = "_temporary"
 
 
@@ -82,9 +83,16 @@ def check_output(output: str) -> None:
         raise FileExistsError(f"{output} already holds job output")
 
 
-def setup(output: str) -> None:
-    """Creates the job's TEMP_DIR."""
-    os.makedirs(os.path.join(output, TEMP_DIR), exist_ok=True)
+def setup(output: str, job: str = "") -> None:
+    """Creates TEMP_DIR, and in it the directory of job unless that is "", as
+    it is for a job that runs in one process."""
+    os.makedirs(os.path.join(output, TEMP_DIR, job), exist_ok=True)
+
+
+def _temp_file(output: str, job: str, name: str, attempt: int) -> str:
+    """Returns the name under which an attempt of job writes the output file
+    called name before it commits it."""
+    return _attempt_path(os.path.join(output, TEMP_DIR, job, name), attempt)
 
 
 def cleanup(output: str) -> None:
@@ -99,7 +107,8 @@ def run_map(
     split: Split,
     dir: str,
     *,
-    job: str | None = None,
+    job: str = "",
+    stored: bool = False,
     skip: Sequence[int] = (),
     scope: Scope | None = None,
     check: Callable[[dict[str, int]], None] = lambda counts: None,
@@ -107,8 +116,8 @@ def run_map(
     logger: logging.Logger | logging.LoggerAdapter | None = None,
 ) -> tuple[list[int], dict[str, int]]:
     """Runs a map task attempt: maps one split and writes one sorted, combined
-    MRKV file per reduce task to dir, named by map_output. If job is given it
-    writes them to the job's TEMP_DIR instead, named by stored_map_output,
+    MRKV file per reduce task to dir, named by map_output. If stored it writes
+    them to the TEMP_DIR of the output of job instead, named by stored_map_output,
     where they outlive this machine (ADR 0026); only the sort's spills then go
     to dir. It skips the split's records numbered in skip (§4.6), and calls
     progress after each record, or batch of them if a host maps them, with the
@@ -120,7 +129,7 @@ def run_map(
     p, codec = spec.program, kv.parse_codec(spec.intermediate_codec)
     names = []  # (written as, committed as) of each partition
     for r in range(spec.r):
-        if job is None:
+        if not stored:
             final = map_output(dir, id.index, r)
             names.append((_attempt_path(final, id.attempt), final))
         else:  # the names are the attempt's own, so there is nothing to commit
@@ -128,7 +137,7 @@ def run_map(
 
     size, at = split.end - split.start, [0]
     with (
-        _attempt(spec, id, skip, logger, split.path) as a,
+        _attempt(spec, job, id, skip, logger, split.path) as a,
         _committed(names),
         ExitStack() as stack,
         # None unless the program is a job file in another language.
@@ -199,6 +208,7 @@ def run_reduce(
     id: TaskID,
     sources: Sequence[Iterable[Pair]],
     *,
+    job: str = "",
     skip: Sequence[int] = (),
     scope: Scope | None = None,
     check: Callable[[dict[str, int]], None] = lambda counts: None,
@@ -206,7 +216,7 @@ def run_reduce(
 ) -> dict[str, int]:
     """Runs a reduce task attempt over partition id.index of every map task's
     output, given in map task order, and writes <output>/part-r-<id.index>
-    through a file in TEMP_DIR. It skips the key groups numbered in skip
+    through a file in job's part of TEMP_DIR. It skips the key groups numbered in skip
     (§4.6). Before it commits anything it passes its counters to check, which
     may raise. Returns the attempt's counters. Raises CrashError if user code
     raises on a group, an error from the sources as it is, and Cancelled once
@@ -214,11 +224,11 @@ def run_reduce(
     scope = scope or Scope()
     out = output_format(spec.output_format, spec.output_codec)
     name = f"part-r-{id.index:05d}"
-    tmp = _attempt_path(os.path.join(spec.output, TEMP_DIR, name), id.attempt)
+    tmp = _temp_file(spec.output, job, name, id.attempt)
     # The part file marks the task done, so it is committed after side files.
     with (
         _committed([(tmp, os.path.join(spec.output, name))]),
-        _attempt(spec, id, skip, logger) as a,
+        _attempt(spec, job, id, skip, logger) as a,
         out.create(tmp) as w,
         udfhost.opened(spec.program, a.ctx, scope) as host,
     ):
@@ -326,12 +336,12 @@ class _Attempt:
 
 @contextmanager
 def _attempt(
-    spec: JobSpec, id: TaskID, skip: Sequence[int], logger, input: str = ""
+    spec: JobSpec, job: str, id: TaskID, skip: Sequence[int], logger, input: str = ""
 ) -> Iterator[_Attempt]:
     """Yields an attempt at id, whose side files are committed if the block
     succeeds."""
     a = _Attempt(skip)
-    with _SideFiles(spec.output, id) as side:
+    with _SideFiles(spec.output, job, id) as side:
         a.ctx = Context(
             id,
             params=spec.params,
@@ -364,8 +374,8 @@ class _SideFiles:
     """One attempt's side outputs (§4.5). They are written in TEMP_DIR and
     renamed into the output if the attempt succeeds, or removed if it fails."""
 
-    def __init__(self, output: str, id: TaskID):
-        self._output, self._id = output, id
+    def __init__(self, output: str, job: str, id: TaskID):
+        self._output, self._job, self._id = output, job, id
         self._files: dict[str, BinaryIO] = {}
 
     def open(self, name: str) -> BinaryIO:
@@ -373,7 +383,7 @@ class _SideFiles:
             raise ValueError(f"bad side output name {name!r}")
         if name not in self._files:
             task = f"{name}.{self._id.kind}-{self._id.index}"
-            tmp = _attempt_path(os.path.join(self._output, TEMP_DIR, task), self._id.attempt)
+            tmp = _temp_file(self._output, self._job, task, self._id.attempt)
             self._files[name] = open(tmp, "wb")
         return self._files[name]
 

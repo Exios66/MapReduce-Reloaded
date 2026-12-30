@@ -335,6 +335,15 @@ class _Job:
                 total[name] = (total.get(name, 0) + n + 2**63) % 2**64 - 2**63
         return total
 
+    def setup(self):
+        """Makes the directory for the temporary files of a running job, if a
+        coordinator that did not make one for each job accepted it. Errors are
+        only logged: the job's attempts then fail, and say why."""
+        try:
+            os.makedirs(os.path.join(path(self.spec.output), TEMP_DIR, self.id), exist_ok=True)
+        except (OSError, ValueError) as e:
+            log.warning("setting up job output: job %s: %s", self.id, e)
+
     def cleanup(self):
         """Removes what dead or failed reduce attempts left in the job's
         output's _temporary directory. Call it under the lock once the log
@@ -696,12 +705,13 @@ class Server(coordinator_pb2_grpc.CoordinatorServiceServicer):
                 raise RpcError(
                     grpc.StatusCode.ALREADY_EXISTS, f"task: {output} already holds job output"
                 )
+            id = f"job-{self._cfg.id_prefix}{self._seq + 1}"
             try:
-                os.makedirs(os.path.join(output, TEMP_DIR), exist_ok=True)
+                os.makedirs(os.path.join(output, TEMP_DIR, id), exist_ok=True)
             except OSError as e:
                 raise RpcError(grpc.StatusCode.FAILED_PRECONDITION, str(e)) from e
             rec = log_pb2.JobSubmitted(
-                job_id=f"job-{self._cfg.id_prefix}{self._seq + 1}",
+                job_id=id,
                 job=m,
                 splits=splits,
                 rules=CURRENT_RULES,

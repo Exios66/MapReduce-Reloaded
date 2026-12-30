@@ -53,9 +53,31 @@ func StoredMapOutput(output, job string, id api.TaskID, r int) string {
 }
 
 type (
+	jobKey      struct{}
 	progressKey struct{}
 	checkKey    struct{}
 )
+
+// WithJob returns a context that makes an attempt write its uncommitted files
+// to the directory that Setup made for job. Without it, job is "".
+func WithJob(ctx context.Context, job string) context.Context {
+	return context.WithValue(ctx, jobKey{}, job)
+}
+
+// tempFile returns the name under which the attempt with ctx writes the
+// output file called name before it commits it.
+func tempFile(ctx context.Context, output, name string, attempt uint32) string {
+	job, _ := ctx.Value(jobKey{}).(string)
+	return attemptPath(storage.Join(jobDir(output, job), name), attempt)
+}
+
+// jobDir returns the directory in TempDir, under output, of a job's own.
+func jobDir(output, job string) string {
+	if job == "" {
+		return storage.Join(output, TempDir)
+	}
+	return storage.Join(output, TempDir, job)
+}
 
 // WithCheck returns a context that makes an attempt pass its counters to
 // check once its work is done, and fail with its error, if any, so that it
@@ -257,7 +279,9 @@ func crashed(err error) error {
 // before committing. Readers of the output skip it, as they skip every name
 // starting with "_". The job creates it with Setup and removes it with
 // Cleanup; attempts never create it, so one that runs after the job has
-// finished fails and leaves nothing behind.
+// finished fails and leaves nothing behind. What an attempt commits is in a
+// directory of its job's own in there, so that this also holds once another
+// job has set up the same output.
 const TempDir = "_temporary"
 
 // Reduce runs a reduce task attempt over partition id.Index of every map
@@ -277,7 +301,7 @@ func Reduce(ctx context.Context, spec api.JobSpec, id api.TaskID, sources []exts
 	}
 	name := fmt.Sprintf("part-r-%05d", id.Index)
 	path := storage.Join(spec.Output, name)
-	tmp := attemptPath(storage.Join(spec.Output, TempDir, name), id.Attempt)
+	tmp := tempFile(ctx, spec.Output, name, id.Attempt)
 	w, err := out.Create(ctx, tmp)
 	if err != nil {
 		return nil, err
@@ -389,9 +413,10 @@ func CheckOutput(ctx context.Context, output string) error {
 	return err
 }
 
-// Setup creates the job's TempDir.
-func Setup(ctx context.Context, output string) error {
-	return storage.MkdirAll(ctx, storage.Join(output, TempDir))
+// Setup creates TempDir, and in it the directory of job unless that is "",
+// as it is for a job that runs in one process.
+func Setup(ctx context.Context, output, job string) error {
+	return storage.MkdirAll(ctx, jobDir(output, job))
 }
 
 // Cleanup removes a finished job's TempDir, with the files of attempts that
@@ -517,7 +542,7 @@ func (c *taskContext) SideOutput(name string) (io.Writer, error) {
 	if s := c.side[name]; s != nil {
 		return s, nil
 	}
-	tmp := attemptPath(storage.Join(c.output, TempDir, fmt.Sprintf("%s.%v-%d", name, c.task.Kind, c.task.Index)), c.task.Attempt)
+	tmp := tempFile(c.ctx, c.output, fmt.Sprintf("%s.%v-%d", name, c.task.Kind, c.task.Index), c.task.Attempt)
 	f, err := storage.Create(c.ctx, tmp)
 	if err != nil {
 		return nil, err

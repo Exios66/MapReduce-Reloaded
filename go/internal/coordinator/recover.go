@@ -47,6 +47,9 @@ func Recover(cfg Config, path string) (*Server, *wal.Log, error) {
 			j.cleanup()
 		}
 	}
+	for _, j := range s.running {
+		j.setup()
+	}
 	s.replayEnded, s.replaying = nil, false
 	s.cfg.Log = log
 	s.forget() // jobs beyond a lower KeepJobs than the last coordinator's

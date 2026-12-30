@@ -107,7 +107,7 @@ func TestHostedAttemptsMatch(t *testing.T) {
 	run := func(p api.Program) (files map[string]string, counts map[string]int64) {
 		out, dir := t.TempDir(), t.TempDir()
 		spec := api.JobSpec{Program: p, Inputs: []string{in}, Output: out, R: r}
-		if err := Setup(context.Background(), out); err != nil {
+		if err := Setup(context.Background(), out, ""); err != nil {
 			t.Fatal(err)
 		}
 		split := formats.Split{Path: in, End: int64(text.Len())}
@@ -180,7 +180,7 @@ func TestHostedJobFileThatDoesNotLoad(t *testing.T) {
 	t.Setenv("TASK_TEST_HOST", "1")
 	exe, _ := os.Executable()
 	spec := api.JobSpec{Program: udfhost.Program(&pb.JobSpec{Program: "x.go", ProgramSource: "package job"}, []string{exe}), Output: t.TempDir(), R: 1}
-	if err := Setup(context.Background(), spec.Output); err != nil {
+	if err := Setup(context.Background(), spec.Output, ""); err != nil {
 		t.Fatal(err)
 	}
 	_, _, merr := Map(context.Background(), spec, api.TaskID{Kind: api.MapTask}, formats.Split{Path: "hosted_test.go"}, t.TempDir(), nil, slog.Default())
@@ -232,7 +232,7 @@ func TestCancelWhileTheHostExits(t *testing.T) {
 		done, out := filepath.Join(dir, fmt.Sprint("done-", kind)), filepath.Join(dir, fmt.Sprint("out-", kind))
 		cmd := []string{"sh", "-c", `"$0"; touch "$1"; exec sleep 20`, exe, done}
 		spec := api.JobSpec{Program: udfhost.Program(&pb.JobSpec{Program: "x.go", ProgramSource: hostedJob, NumReduceTasks: 1}, cmd), Output: out, R: 1}
-		if err := Setup(context.Background(), out); err != nil {
+		if err := Setup(context.Background(), out, ""); err != nil {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithCancel(context.Background())

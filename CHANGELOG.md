@@ -551,6 +551,15 @@ cut a release.
 
 ### Fixed
 
+- Coordinators and workers: a cancelled or failed job can no longer write to the
+  output of the next job in the same directory. Its tasks run on until their
+  workers' next heartbeats, and could still add or replace files there. Each
+  job now has a directory of its own in `_temporary`. Upgrade the coordinator
+  before the workers, or with them: a new worker's tasks that write output fail
+  under an older coordinator, which does not make that directory (ADR 0028)
+  (#382).
+- Storage: a file that reaches S3 after its job's temporary files were deleted is
+  no longer committed to the job's output (ADR 0013) (#382).
 - Coordinators: a job keeps the `-max-task-failures` it was submitted under.
   Before, a restart with a higher limit ran a failed job again, and one with a
   lower limit could refuse to start on its own log (#380).

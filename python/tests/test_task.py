@@ -3,6 +3,7 @@
 import dataclasses
 import errno
 import os
+import threading
 
 import pytest
 
@@ -90,7 +91,7 @@ def test_map_to_storage(setup, work):
     that no other attempt or job uses (ADR 0026)."""
     spec, split = setup()
     id = TaskID("map", 3, 2)
-    task.run_map(spec, id, split, work, job="job-7")
+    task.run_map(spec, id, split, work, job="job-7", stored=True)
     assert os.listdir(work) == []
     assert sorted(temps(spec)) == [
         "map-00003-r-00000.job-7.attempt-2.kv",
@@ -98,12 +99,12 @@ def test_map_to_storage(setup, work):
     ]
     task.cleanup(spec.output)
     with pytest.raises(FileNotFoundError):
-        task.run_map(spec, id, split, work, job="job-7")
+        task.run_map(spec, id, split, work, job="job-7", stored=True)
     assert not os.path.exists(os.path.join(spec.output, task.TEMP_DIR))
 
 
-@pytest.mark.parametrize("job", [None, "job-1"])
-def test_failed_map_leaves_no_partitions(setup, work, job):
+@pytest.mark.parametrize("stored", [False, True])
+def test_failed_map_leaves_no_partitions(setup, work, stored):
     """An attempt that fails after writing some of its partitions leaves none (#183)."""
 
     @combiner
@@ -114,7 +115,7 @@ def test_failed_map_leaves_no_partitions(setup, work, job):
 
     spec, split = setup(b"a b\n", partitioner=lambda k, r: k[0] - ord("a"), combiner=fail)
     with pytest.raises(OSError, match="disk full"):
-        task.run_map(spec, MAP, split, work, job=job)
+        task.run_map(spec, MAP, split, work, job="job-1", stored=stored)
     assert os.listdir(work) == [] and temps(spec) == []
 
 
@@ -243,6 +244,47 @@ def test_side_output(setup, work):
     with open(os.path.join(spec.output, "seen-0"), "rb") as f:
         assert f.read() == b"a b ac"
     assert not temps(spec)
+
+
+def test_ended_job_cannot_touch_the_next(setup):
+    """An attempt still running when its job is cancelled commits nothing to
+    the output once the next job has set it up, not even the file that the next
+    job's attempt of the same task is writing."""
+    spec, _ = setup()
+
+    def attempt(job, during):
+        @reducer
+        def r(ctx, key, values):
+            during()
+            ctx.side_output("side").write(job.encode())
+            yield key, job.encode()
+
+        change = dataclasses.replace(spec, program=dataclasses.replace(spec.program, reducer=r))
+        task.run_reduce(change, REDUCE, [[(b"k", b"")]], job=job)
+
+    started, go_on = threading.Event(), threading.Event()
+
+    def wait():
+        started.set()
+        assert go_on.wait(30)
+
+    second = threading.Thread(target=attempt, args=("job-2", wait))
+
+    def cancelled():
+        task.cleanup(spec.output)
+        task.setup(spec.output, "job-2")
+        second.start()
+        assert started.wait(30)
+
+    task.setup(spec.output, "job-1")
+    with pytest.raises(FileNotFoundError):
+        attempt("job-1", cancelled)
+    assert os.listdir(spec.output) == [task.TEMP_DIR]
+    go_on.set()
+    second.join()
+    for name, want in {"part-r-00000": b"k\tjob-2\n", "side": b"job-2"}.items():
+        with open(os.path.join(spec.output, name), "rb") as f:
+            assert f.read() == want
 
 
 def test_cancelled_attempt_stops(setup, work):

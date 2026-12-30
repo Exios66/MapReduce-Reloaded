@@ -398,7 +398,7 @@ func (w *Worker) runMap(ctx context.Context, m *pb.MapTask, log *slog.Logger, pr
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, nil, err
 	}
-	ctx = task.WithProgress(ctx, progress)
+	ctx = task.WithProgress(task.WithJob(ctx, m.GetAttempt().GetTask().GetJobId()), progress)
 	addr, name := w.info.GetShuffleAddress(), func(r int) string { return task.MapOutput(dir, int(id.Index), r) }
 	run := func() ([]int64, map[string]int64, error) {
 		return task.Map(ctx, spec, id, split, dir, m.GetSkipRecords(), log)
@@ -460,6 +460,7 @@ func (w *Worker) runReduce(ctx context.Context, m *pb.ReduceTask, log *slog.Logg
 		defer func() { err = errors.Join(err, r.Close()) }()
 		sources[i] = checked(kv.NewReader(read.wrap(r)), src)
 	}
+	ctx = task.WithJob(ctx, m.GetAttempt().GetTask().GetJobId())
 	if counts, err = task.Reduce(w.withReportCheck(ctx, m.GetAttempt(), nil), spec, id, sources, m.GetSkipRecords(), log); err == nil {
 		w.stats.outputBytes.Add(uint64(max(0, counts[task.ReduceOutputBytes])))
 	}

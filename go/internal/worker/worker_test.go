@@ -111,7 +111,7 @@ func TestTooManyCountersCommitNothing(t *testing.T) {
 func tooManyCounters(t *testing.T, count string) {
 	dir := t.TempDir()
 	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
-	if err := errors.Join(os.WriteFile(in, []byte("a\n"), 0o644), task.Setup(t.Context(), out)); err != nil {
+	if err := errors.Join(os.WriteFile(in, []byte("a\n"), 0o644), task.Setup(t.Context(), out, "job-1")); err != nil {
 		t.Fatal(err)
 	}
 	count = `

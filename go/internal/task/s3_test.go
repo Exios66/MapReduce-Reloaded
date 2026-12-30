@@ -18,7 +18,7 @@ func TestDuplicateAttemptsS3(t *testing.T) {
 	spec, split := setup(t, "a b a\nc\n")
 	spec.Output = storage.Join(s3test.Start(t), "out")
 	spec.R = 1
-	if err := Setup(ctx, spec.Output); err != nil {
+	if err := Setup(ctx, spec.Output, ""); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
