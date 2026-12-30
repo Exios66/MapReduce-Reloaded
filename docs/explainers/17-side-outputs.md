@@ -9,9 +9,11 @@ written under a temporary name and renamed once complete (§4.5). Here,
 
 | Step | Where the file is |
 | --- | --- |
-| The task writes it | `<output>/_temporary/<name>.<task>.attempt-<n>` |
+| The task writes it | `<output>/_temporary/<job>/<name>.<task>.attempt-<n>` |
 | The attempt fails | removed |
 | The attempt succeeds | renamed to `<output>/<name>` |
+
+Local mode runs one job in one process, so its path has no `<job>`.
 
 A reduce task commits its side files just before its part file, so a
 visible `part-r-*` means its side files are in place too. Map tasks commit

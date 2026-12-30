@@ -390,7 +390,7 @@ that hold it. The shipped binaries do not set it.
 `SubmitJob` rejects a job whose output directory a running job writes to; other
 jobs run beside it ([ADR 0030](docs/design/0030-job-service.md)). It checks that the output
 directory holds no `part-r-*` files, and `task.Setup` creates
-`<output>/_temporary`. It appends a `JobSubmitted` record to the log, with
+`<output>/_temporary/<job>`. It appends a `JobSubmitted` record to the log, with
 the splits, and only then calls `submit`. That builds the `TaskTable`:
 M idle map tasks and R idle reduce tasks.
 
@@ -443,7 +443,7 @@ is sorted already, so the reducer merges rather than sorts again.
 
 ### 7. Commit and finish
 
-`task.Reduce` writes `<output>/_temporary/part-r-<r>.attempt-<n>`. When the
+`task.Reduce` writes `<output>/_temporary/<job>/part-r-<r>.attempt-<n>`. When the
 reducer returns, `commit` closes the file and renames it to
 `<output>/part-r-<r>`. The worker then calls `ReportTask`. The first
 reduce completion is accepted. When `TaskTable.Done` is true, `Server.end`
@@ -598,8 +598,8 @@ sequenceDiagram
     participant A1 as Attempt 1 on w2
     participant FS as Output directory
     participant C as Coordinator
-    A0->>FS: write _temporary/part-r-00002.attempt-0
-    A1->>FS: write _temporary/part-r-00002.attempt-1
+    A0->>FS: write _temporary/job-1/part-r-00002.attempt-0
+    A1->>FS: write _temporary/job-1/part-r-00002.attempt-1
     A0->>FS: commit: rename to part-r-00002
     A0->>C: ReportTask(success)
     C-->>A0: accepted = true
@@ -609,9 +609,14 @@ sequenceDiagram
     Note over C: all tasks done, job.cleanup removes _temporary
 ```
 
-Each reduce attempt writes to its own file under `_temporary`. When the
-reducer finishes, `commit` renames the file to its final name. A failed
-attempt removes its temporary file and renames nothing.
+Each reduce attempt writes to its own file in its job's directory under
+`_temporary`. When the reducer finishes, `commit` renames the file to its final
+name. A failed attempt removes its temporary file and renames nothing. Attempts
+never create the directory, so once `job.cleanup` has removed it, one that
+outlives its job has nothing to rename, even if another job now writes to the
+same output. If the cleanup fails, which the coordinator logs, that does not
+hold; and on S3 a commit already under way can still land
+([ADR 0013](docs/design/0013-commit-on-object-storage.md)).
 
 The coordinator accepts only the first successful `ReportTask` for a task.
 It rejects the second, because `TaskTable.Complete` finds the task already

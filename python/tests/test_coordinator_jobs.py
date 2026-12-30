@@ -242,6 +242,19 @@ def test_no_output_among_temporary_files(submit, tmp_path):
     submit(c, output=f"{tmp_path}/my_temporary")
 
 
+def test_recovery_makes_temporary_directories(start, submit, tmp_path):
+    """A job that an older coordinator accepted has no directory of its own for
+    its temporary files, and gets one when this coordinator takes over."""
+    c = start()
+    job = submit(c, output=str(tmp_path / "running"))
+    cancel(c, submit(c, output=str(tmp_path / "cancelled")))
+    own = tmp_path / "running" / TEMP_DIR / job
+    own.rmdir()
+    start()
+    assert own.is_dir()
+    assert not (tmp_path / "cancelled" / TEMP_DIR).exists()
+
+
 def test_recover_several_jobs(start, submit):
     """A lost worker and a restart stop the attempts of every running job, and
     the log recovers them all."""

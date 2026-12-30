@@ -38,6 +38,8 @@ def recover(cfg: Config, path: str) -> tuple[Server, Log]:
         for j in s._replay_ended:
             if s._writer(j.output) is None:
                 j.cleanup()
+        for j in s._running:
+            j.setup()
         s._replay_ended, s._replaying = [], False
         s._cfg.log = log
         s._forget()  # jobs beyond a lower keep_jobs than the last coordinator's

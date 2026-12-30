@@ -153,6 +153,22 @@ func init() {
 	})
 	api.Register("test.pause-reduce", pauseReduce)
 
+	late := wordcount.Program // one reduce group, whose side file is written late
+	late.Mapper = api.MapFunc(func(_ api.Context, _, _ []byte, out api.Emitter) error { return out.Emit([]byte("k"), []byte("1")) })
+	late.Reducer = api.ReduceFunc(func(ctx api.Context, key []byte, values iter.Seq[[]byte], out api.Emitter) error {
+		reduceStuck <- struct{}{}
+		<-resume
+		w, err := ctx.SideOutput("late")
+		if err != nil {
+			return err
+		}
+		if _, err := w.Write(key); err != nil {
+			return err
+		}
+		return out.Emit(key, []byte("late"))
+	})
+	api.Register("test.late-side", late)
+
 	slowMap := wordcount.Program
 	slowMap.Mapper = api.MapFunc(func(ctx api.Context, key, value []byte, out api.Emitter) error {
 		if first(ctx, api.MapTask) {
@@ -661,6 +677,24 @@ func TestClusterStopsLosingAttempt(t *testing.T) {
 	if body := scrape(t, c.workers[0]); !strings.Contains(body, `mr_worker_tasks_total{kind="map",result="failed"} 1`+"\n") {
 		t.Fatalf("want the slow attempt stopped:\n%s", body)
 	}
+}
+
+// An attempt of a cancelled job that has not yet heard so commits nothing to
+// the output that the next job writes to.
+func TestClusterCancelledJobCannotTouchTheNext(t *testing.T) {
+	c := newCluster(t, func(cfg *coordinator.Config) { // no heartbeat tells the worker
+		cfg.HeartbeatInterval, cfg.WorkerTimeout = time.Minute, time.Hour
+	})
+	job := c.submit("test.late-side", func(spec *pb.JobSpec) { spec.NumReduceTasks, spec.UseCombiner = 1, false })
+	c.addWorker()
+	<-reduceStuck
+	if _, err := c.client.CancelJob(c.ctx, &pb.CancelJobRequest{JobId: job}); err != nil {
+		t.Fatal(err)
+	}
+	next := c.submit("wordcount")
+	resume <- struct{}{} // the worker takes the next job's tasks after this one
+	c.wait(next)
+	assertGolden(t, c.output()) // and no other file
 }
 
 // What an attempt's user code logs reaches the coordinator with its report,

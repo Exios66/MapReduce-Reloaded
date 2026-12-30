@@ -17,6 +17,7 @@ import (
 	pb "github.com/exios66/mapreduce-reloaded/go/gen/mapreduce/v1"
 	"github.com/exios66/mapreduce-reloaded/go/internal/storage"
 	"github.com/exios66/mapreduce-reloaded/go/internal/storage/s3test"
+	mrtask "github.com/exios66/mapreduce-reloaded/go/internal/task"
 )
 
 // The tests of jobs that run at the same time (#52, ADR 0030).
@@ -329,6 +330,81 @@ func TestSlowOutputHoldsUpNoOtherJob(t *testing.T) {
 	slow.goOn <- struct{}{}
 	if err := <-submitted; err != nil {
 		t.Error(err)
+	}
+}
+
+// Each job has a directory for its temporary files, also if another took the
+// ID it was to have while its output was being checked.
+func TestEachJobHasATemporaryDirectory(t *testing.T) {
+	out := storage.Join(s3test.Start(t), "out")
+	st, err := storage.For(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow := slowList{st, make(chan struct{}), make(chan struct{})}
+	storage.Register("s3", slow)
+	making := slowMkdir{slow, make(chan struct{}), make(chan struct{})}
+	storage.Register("s3", making)
+	s := NewServer(Config{})
+	in, submitted := oneLine(t), make(chan string)
+	go func() {
+		sub, err := s.SubmitJob(ctx, &pb.SubmitJobRequest{Job: &pb.JobSpec{Program: "wordcount", Inputs: []string{in}, Output: out, NumReduceTasks: 1}})
+		if err != nil {
+			t.Error(err)
+		}
+		submitted <- sub.GetJobId()
+	}()
+	<-slow.listing
+	slow.goOn <- struct{}{}
+	<-making.making // of job-1
+	local := t.TempDir()
+	if id := submitJob(t, s, local, 1, nil); id != "job-1" || !exists(filepath.Join(local, mrtask.TempDir, id)) {
+		t.Errorf("%s has no temporary directory", id)
+	}
+	making.goOn <- struct{}{}
+	<-making.making
+	making.goOn <- struct{}{}
+	id := <-submitted
+	f, err := storage.Create(ctx, storage.Join(out, mrtask.TempDir, id, "f")) // which needs the directory
+	if err != nil || id != "job-2" {
+		t.Fatalf("%s: %v", id, err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// slowMkdir is a storage whose MkdirAll waits until it may go on.
+type slowMkdir struct {
+	storage.Backend
+	making, goOn chan struct{}
+}
+
+func (s slowMkdir) MkdirAll(ctx context.Context, dir string) error {
+	s.making <- struct{}{}
+	<-s.goOn
+	return s.Backend.MkdirAll(ctx, dir)
+}
+
+// A job that an older coordinator accepted has no directory of its own for
+// its temporary files, and gets one when this coordinator takes over.
+func TestRecoveryMakesTemporaryDirectories(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "coordinator.log")
+	s := recoverServer(t, Config{}, path)
+	running, cancelled := t.TempDir(), t.TempDir()
+	job := submitJob(t, s, running, 1, nil)
+	if _, err := s.CancelJob(ctx, &pb.CancelJobRequest{JobId: submitJob(t, s, cancelled, 1, nil)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(running, mrtask.TempDir, job)); err != nil {
+		t.Fatal(err)
+	}
+	recoverServer(t, Config{}, path)
+	if !exists(filepath.Join(running, mrtask.TempDir, job)) {
+		t.Error("the running job has no temporary directory")
+	}
+	if exists(filepath.Join(cancelled, mrtask.TempDir)) {
+		t.Error("the cancelled job has one")
 	}
 }
 

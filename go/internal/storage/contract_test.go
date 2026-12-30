@@ -123,6 +123,25 @@ func testContract(t *testing.T, dir string) {
 		t.Errorf("after two commits the file holds %q", got)
 	}
 
+	// A file that was being written when its directory went is not committed.
+	if err := MkdirAll(ctx, Join(dir, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	late, err := Create(ctx, Join(dir, "gone", "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteAll(ctx, Join(dir, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	_ = late.Close() // S3 takes the file only now
+	if err := Commit(ctx, Join(dir, "gone", "tmp"), Join(dir, "sub", "late")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Commit from a deleted directory: %v, want fs.ErrNotExist", err)
+	}
+	if got := list(Join(dir, "sub", "late")); len(got) != 0 {
+		t.Errorf("Commit from a deleted directory left %q", got)
+	}
+
 	// More names than one S3 list page holds (1,000), listed in order.
 	many := Join(dir, "many")
 	if err := MkdirAll(ctx, many); err != nil {

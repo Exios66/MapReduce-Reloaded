@@ -145,21 +145,27 @@ func (b *S3) Create(ctx context.Context, name string) (io.WriteCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	if dir, _ := path.Split(key); dir != "" {
-		var notFound *types.NotFound
-		_, err := c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &bucket, Key: &dir})
-		if errors.As(err, &notFound) {
-			return nil, fmt.Errorf("storage: creating %s: %w", name, fs.ErrNotExist)
-		}
-		if err != nil {
-			return nil, err
-		}
+	if err := checkDir(ctx, c, bucket, key); err != nil {
+		return nil, fmt.Errorf("storage: creating %s: %w", name, err)
 	}
 	f, err := os.CreateTemp("", "mr-s3-*")
 	if err != nil {
 		return nil, err
 	}
 	return &upload{File: f, ctx: ctx, c: c, bucket: bucket, key: key}, nil
+}
+
+// checkDir returns fs.ErrNotExist if the directory of key has no marker.
+func checkDir(ctx context.Context, c *s3.Client, bucket, key string) error {
+	dir, _ := path.Split(key)
+	if dir == "" {
+		return nil
+	}
+	_, err := c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &bucket, Key: &dir})
+	if notFound := (*types.NotFound)(nil); errors.As(err, &notFound) {
+		return fs.ErrNotExist
+	}
+	return err
 }
 
 type upload struct {
@@ -184,6 +190,8 @@ func copySource(bucket, key string) string {
 	return bucket + "/" + strings.ReplaceAll((&url.URL{Path: key}).EscapedPath(), "+", "%2B")
 }
 
+// Commit fails if tmp's directory is gone, as a rename would: tmp may have
+// been uploaded after DeleteAll.
 func (b *S3) Commit(ctx context.Context, tmp, name string) error {
 	c, bucket, key, err := b.resolve(ctx, name)
 	if err != nil {
@@ -192,6 +200,9 @@ func (b *S3) Commit(ctx context.Context, tmp, name string) error {
 	srcBucket, srcKey, err := object(tmp)
 	if err != nil {
 		return err
+	}
+	if err := checkDir(ctx, c, srcBucket, srcKey); err != nil {
+		return fmt.Errorf("storage: committing %s: %w", tmp, err)
 	}
 	src := copySource(srcBucket, srcKey)
 	if _, err := c.CopyObject(ctx, &s3.CopyObjectInput{Bucket: &bucket, Key: &key, CopySource: &src}); err != nil {

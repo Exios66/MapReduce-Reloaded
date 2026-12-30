@@ -21,16 +21,20 @@ missing directory (`task.TempDir`).
 ## Decision
 
 1. **Commit is a server-side copy.** An attempt writes
-   `_temporary/<name>.attempt-<A>` with one `PUT` when it closes the file,
+   `_temporary/<job>/<name>.attempt-<A>` with one `PUT` when it closes the file,
    then `Commit` copies it to `<name>` and deletes the temporary object.
    The copy is the commit: if the delete fails, the attempt still
    succeeds, and `Cleanup` removes the object with the rest of
-   `_temporary/`.
+   `_temporary/`. Local mode's path has no `<job>`, and nor has that of map
+   output kept in shared storage, whose names hold the job
+   ([ADR 0026](0026-durable-shuffle.md)).
 2. **Directories are marker objects.** `MkdirAll(dir)` writes an empty
-   object `dir/`, and one for each parent, and `Create` fails with `fs.ErrNotExist` unless the
-   file's directory has one. `Setup` therefore creates `_temporary/`, and
-   `Cleanup` deletes everything under it, marker included. A late attempt
-   then fails at `Create`, as it does locally.
+   object `dir/`, and one for each parent, and `Create` fails with
+   `fs.ErrNotExist` unless the file's directory has one. `Setup` therefore
+   creates `_temporary/<job>/`, and `Cleanup` deletes everything under
+   `_temporary/`, markers included. A late attempt then fails at `Create`, as it
+   does locally. `Commit` checks the marker too, as an attempt may upload its
+   file after `Cleanup`.
 3. **The rest of the protocol is unchanged.** Side files commit before the
    part file, `CheckOutput` lists `part-r-*`, and the task code does not
    know which backend it writes to.
@@ -55,9 +59,12 @@ missing directory (`task.TempDir`).
 - One `PUT` and one `CopyObject` each take at most 5 GB, so a part file or
   side file is limited to 5 GB. A larger file would need multipart uploads
   and `UploadPartCopy`.
-- `Create` costs one `HEAD` for the marker. The check is not atomic with
-  the upload: an attempt that checks just before `Cleanup` and uploads just
-  after leaves one object under `_temporary/`. Nothing reads it, but it
-  stays until the output is deleted. A final object written that late has
-  the same content as the one already there.
-- Input written by other tools needs no markers: only `Create` checks them.
+- `Create` and `Commit` cost one `HEAD` each for the marker. The checks are not
+  atomic with what follows. An attempt that uploads just after `Cleanup` and
+  dies before it can delete the object leaves it under `_temporary/`. Nothing
+  reads it, but it stays until the output is deleted. An attempt whose `Commit`
+  checks the marker while `Cleanup` runs may still copy its file, if it uploaded
+  that after `Cleanup` had listed the directory. The copy then lands within one
+  request of the job's end.
+- Input written by other tools needs no markers: only `Create` and
+  `Commit` check them.

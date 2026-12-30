@@ -37,7 +37,7 @@ to them, so every record counts once (§4.9).
 
 ## No half-written output
 
-A reduce attempt writes `<output>/_temporary/part-r-<r>.attempt-<n>` and
+A reduce attempt writes `<output>/_temporary/<job>/part-r-<r>.attempt-<n>` and
 renames it into place only when it succeeds. A worker that dies mid-write
 leaves its file in `_temporary`, which readers skip, and the coordinator
 removes the directory when the job finishes.

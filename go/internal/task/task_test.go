@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/exios66/mapreduce-reloaded/go/examples/wordcount"
+	"github.com/exios66/mapreduce-reloaded/go/internal/extsort"
 	"github.com/exios66/mapreduce-reloaded/go/internal/formats"
 	"github.com/exios66/mapreduce-reloaded/go/internal/storage"
 	"github.com/exios66/mapreduce-reloaded/go/internal/storage/s3test"
@@ -42,7 +43,7 @@ func setup(t *testing.T, text string) (api.JobSpec, formats.Split) {
 		Output:  filepath.Join(t.TempDir(), "out"),
 		R:       2,
 	}
-	if err := Setup(t.Context(), spec.Output); err != nil {
+	if err := Setup(t.Context(), spec.Output, ""); err != nil {
 		t.Fatal(err)
 	}
 	return spec, formats.Split{Path: in, End: int64(len(text))}
@@ -322,7 +323,7 @@ func TestMapToStorage(t *testing.T) {
 			spec, split := setup(t, "a b a\nc\n")
 			if backend == "s3" {
 				spec.Output = storage.Join(s3test.Start(t), "out")
-				if err := Setup(ctx, spec.Output); err != nil {
+				if err := Setup(ctx, spec.Output, ""); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -485,6 +486,77 @@ func TestCombinerPanic(t *testing.T) {
 		t.Fatalf("failed attempt committed its side output: %v", names)
 	}
 }
+
+// An attempt still running when its job is cancelled commits nothing to the
+// output once the next job has set it up, not even the file that the next
+// job's attempt of the same task is writing.
+func TestEndedJobCannotTouchTheNext(t *testing.T) {
+	for _, backend := range []string{"local", "s3"} {
+		t.Run(backend, func(t *testing.T) {
+			ctx := t.Context()
+			spec, _ := setup(t, "")
+			if backend == "s3" {
+				spec.Output = storage.Join(s3test.Start(t), "out")
+			}
+			// reduce runs an attempt of job whose reducer calls during, and
+			// writes what the job is called to a part file and a side file.
+			reduce := func(job string, during func()) error {
+				spec := spec
+				spec.Program.Reducer = api.ReduceFunc(func(tc api.Context, key []byte, _ iter.Seq[[]byte], out api.Emitter) error {
+					during()
+					w, err := tc.SideOutput("side")
+					if err == nil {
+						_, err = io.WriteString(w, job)
+					}
+					return errors.Join(err, out.Emit(key, []byte(job)))
+				})
+				source := extsort.Merge(&oneRecord{})
+				_, err := Reduce(WithJob(ctx, job), spec, api.TaskID{Kind: api.ReduceTask}, []extsort.Records{source}, nil, quiet)
+				return err
+			}
+			if err := Setup(ctx, spec.Output, "job-1"); err != nil {
+				t.Fatal(err)
+			}
+			started, goOn, second := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			err := reduce("job-1", func() {
+				if err := errors.Join(Cleanup(ctx, spec.Output), Setup(ctx, spec.Output, "job-2")); err != nil {
+					t.Error(err)
+				}
+				go func() { second <- reduce("job-2", func() { close(started); <-goOn }) }()
+				<-started
+			})
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the attempt of the job that ended: %v, want fs.ErrNotExist", err)
+			}
+			for _, name := range []string{"part-r-*", "side"} {
+				if got, err := storage.List(ctx, storage.Join(spec.Output, name)); err != nil || len(got) != 0 {
+					t.Errorf("it committed %q, %v", got, err)
+				}
+			}
+			close(goOn)
+			if err := <-second; err != nil {
+				t.Fatalf("the next job's attempt: %v", err)
+			}
+			for name, want := range map[string]string{"part-r-00000": "k\tjob-2\n", "side": "job-2"} {
+				r, err := storage.Open(ctx, storage.Join(spec.Output, name), 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, err := io.ReadAll(r); errors.Join(err, r.Close()) != nil || string(got) != want {
+					t.Errorf("%s holds %q, %v; want %q", name, got, err, want)
+				}
+			}
+		})
+	}
+}
+
+// oneRecord is a source with the one record k.
+type oneRecord struct{ read bool }
+
+func (r *oneRecord) Next() bool    { r.read = !r.read; return r.read }
+func (r *oneRecord) Key() []byte   { return []byte("k") }
+func (r *oneRecord) Value() []byte { return nil }
+func (r *oneRecord) Err() error    { return nil }
 
 // A side output appears once, with one attempt's content, however many
 // attempts fail or succeed (§4.5).

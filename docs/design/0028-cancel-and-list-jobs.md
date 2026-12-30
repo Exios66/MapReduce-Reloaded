@@ -30,7 +30,16 @@ that lost its job ID could find it only on the status page.
 ## Consequences
 
 - The next job can start as soon as the cancel returns, while workers are
-  still stopping the old attempts. The reports of those attempts are ignored.
+  still stopping the old attempts. The reports of those attempts are ignored,
+  and they cannot commit files, even if the next job writes to the same output:
+  each job's uncommitted files are in a directory of its own,
+  `_temporary/<job>`, which only the coordinator creates and which it removes
+  before the cancel returns. There are two limits: a cancel also succeeds if
+  that removal fails, which is only logged, and on S3 a commit already under way
+  can still land ([ADR 0013](0013-commit-on-object-storage.md)). A coordinator that resumes a job without one, from an
+  older version's log, creates it. An older worker still writes to
+  `_temporary` itself, where this does not hold, and a newer worker needs a
+  coordinator that creates the directory, so upgrade the coordinator first.
 - Anyone who can reach the coordinator can cancel any job. That is the trust
   model already in place ([ADR 0018](0018-trust-model.md)): the same client
   could already submit code to run.
@@ -39,6 +48,9 @@ that lost its job ID could find it only on the status page.
 
 - **Reporting a cancelled job as failed.** A script could not tell a decision
   from an error, and `mr submit -wait` would print a failure without a cause.
+- **Holding the output until every old attempt has stopped.** A script that
+  cancels a job and submits it again would fail, for as long as user code that
+  cannot be stopped goes on running.
 - **Removing the finished parts too.** The output directory may hold files
   the job did not write, and a failed job already leaves its parts.
 - **A queue of jobs, fair scheduling and a REST API**, the rest of #52. They

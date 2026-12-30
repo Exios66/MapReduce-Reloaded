@@ -637,6 +637,29 @@ def test_too_many_counters_fail_the_task(scripted, tmp_path, monkeypatch):
     assert "counters" in got.reported[0].failure.message
 
 
+def test_cancelled_job_cannot_touch_the_next(cluster, expected, tmp_path):
+    """An attempt of a cancelled job that has not yet heard so commits nothing
+    to the output that the next job writes to."""
+    gate = Gate()
+
+    @reducer
+    def r(ctx, key, values):
+        gate.hold(ctx)
+        ctx.side_output("late").write(key)
+        yield key, b"late"
+
+    # No heartbeat tells the worker.
+    c = cluster(programs={"late": Program(wc_map, r)}, heartbeat_interval=60, worker_timeout=3600)
+    job = c.submit("late", use_combiner=False)
+    assert gate.reached.wait(30)
+    c.workers[0].stub.CancelJob(coordinator_pb2.CancelJobRequest(job_id=job))
+    next = c.submit()
+    gate.open.set()  # the worker takes the next job's tasks after this one
+    c.wait(next)
+    expected()
+    assert not (tmp_path / "out" / "late").exists()
+
+
 @pytest.mark.parametrize("kind", ["map", "reduce"])
 @pytest.mark.parametrize(
     "names",
@@ -661,7 +684,7 @@ def test_too_many_counters_commit_nothing(scripted, monkeypatch, tmp_path, kind,
     monkeypatch.setattr(examples, "programs", lambda: {"counts": Program(counts, r)})
     path, out = tmp_path / "in", tmp_path / "out"
     path.write_text("a")
-    task.setup(str(out))
+    task.setup(str(out), "job-1")
     # Where each partition is, is part of a map task's report.
     m = map_task(program="counts", output=f"file://{out}", num_reduce_tasks=50)
     if kind == "map":
@@ -674,7 +697,7 @@ def test_too_many_counters_commit_nothing(scripted, monkeypatch, tmp_path, kind,
         reduce_task = {"attempt": id, "job": m.map_task.job, "sources": [src]}
         m = coordinator_pb2.RequestTaskResponse(reduce_task=reduce_task)
     (report,) = scripted(Scripted(m)).reported
-    assert "counters" in report.failure.message
+    assert "the task's report is" in report.failure.message
     assert os.listdir(out) == [task.TEMP_DIR]
     # Neither where a map task's output goes nor where a stored one would.
     assert not [f for d in (tmp_path / "work", out) for f in d.rglob("*") if f.is_file()]

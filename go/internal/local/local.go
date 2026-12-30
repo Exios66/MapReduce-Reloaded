@@ -39,7 +39,7 @@ func Run(spec api.JobSpec, workDir string) (counts map[string]int64, err error) 
 	if err := task.CheckOutput(ctx, spec.Output); err != nil {
 		return nil, err
 	}
-	if err := task.Setup(ctx, spec.Output); err != nil {
+	if err := task.Setup(ctx, spec.Output, ""); err != nil {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, task.Cleanup(ctx, spec.Output)) }()
