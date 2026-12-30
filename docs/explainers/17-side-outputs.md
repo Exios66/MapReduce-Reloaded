@@ -13,6 +13,8 @@ written under a temporary name and renamed once complete (§4.5). Here,
 | The attempt fails | removed |
 | The attempt succeeds | renamed to `<output>/<name>` |
 
+Local mode runs one job in one process, so its path has no `<job>`.
+
 A reduce task commits its side files just before its part file, so a
 visible `part-r-*` means its side files are in place too. Map tasks commit
 theirs when they finish. Readers skip names starting with `.` or `_`, so

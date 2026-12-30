@@ -21,15 +21,16 @@ missing directory (`task.TempDir`).
 ## Decision
 
 1. **Commit is a server-side copy.** An attempt writes
-   `_temporary/<name>.attempt-<A>` with one `PUT` when it closes the file,
+   `_temporary/<job>/<name>.attempt-<A>` with one `PUT` when it closes the file,
    then `Commit` copies it to `<name>` and deletes the temporary object.
    The copy is the commit: if the delete fails, the attempt still
    succeeds, and `Cleanup` removes the object with the rest of
    `_temporary/`.
 2. **Directories are marker objects.** `MkdirAll(dir)` writes an empty
    object `dir/`, and one for each parent, and `Create` fails with `fs.ErrNotExist` unless the
-   file's directory has one. `Setup` therefore creates `_temporary/`, and
-   `Cleanup` deletes everything under it, marker included. A late attempt
+   file's directory has one. `Setup` therefore creates
+   `_temporary/<job>/`, and `Cleanup` deletes everything under `_temporary/`,
+   markers included. A late attempt
    then fails at `Create`, as it does locally. `Commit` checks the marker
    too, as an attempt may upload its file after `Cleanup`.
 3. **The rest of the protocol is unchanged.** Side files commit before the
@@ -63,4 +64,5 @@ missing directory (`task.TempDir`).
   checks the marker while `Cleanup` runs may still copy its file, if it uploaded
   that after `Cleanup` had listed the directory. The copy then lands within one
   request of the job's end.
-- Input written by other tools needs no markers: only `Create` checks them.
+- Input written by other tools needs no markers: only `Create` and
+  `Commit` check them.
