@@ -33,8 +33,10 @@ that lost its job ID could find it only on the status page.
   still stopping the old attempts. The reports of those attempts are ignored,
   and they cannot commit files, even if the next job writes to the same output:
   each job's uncommitted files are in a directory of its own,
-  `_temporary/<job>`, which only the coordinator creates and which is gone when
-  the cancel returns. A coordinator that resumes a job without one, from an
+  `_temporary/<job>`, which only the coordinator creates and which it removes
+  before the cancel returns. There are two limits: a cancel also succeeds if
+  that removal fails, which is only logged, and on S3 a commit already under way
+  can still land ([ADR 0013](0013-commit-on-object-storage.md)). A coordinator that resumes a job without one, from an
   older version's log, creates it. An older worker still writes to
   `_temporary` itself, where this does not hold, and a newer worker needs a
   coordinator that creates the directory, so upgrade the coordinator first.

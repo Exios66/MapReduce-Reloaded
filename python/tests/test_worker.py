@@ -684,7 +684,7 @@ def test_too_many_counters_commit_nothing(scripted, monkeypatch, tmp_path, kind,
     monkeypatch.setattr(examples, "programs", lambda: {"counts": Program(counts, r)})
     path, out = tmp_path / "in", tmp_path / "out"
     path.write_text("a")
-    task.setup(str(out))
+    task.setup(str(out), "job-1")
     # Where each partition is, is part of a map task's report.
     m = map_task(program="counts", output=f"file://{out}", num_reduce_tasks=50)
     if kind == "map":
@@ -697,7 +697,7 @@ def test_too_many_counters_commit_nothing(scripted, monkeypatch, tmp_path, kind,
         reduce_task = {"attempt": id, "job": m.map_task.job, "sources": [src]}
         m = coordinator_pb2.RequestTaskResponse(reduce_task=reduce_task)
     (report,) = scripted(Scripted(m)).reported
-    assert "counters" in report.failure.message
+    assert "the task's report is" in report.failure.message
     assert os.listdir(out) == [task.TEMP_DIR]
     # Neither where a map task's output goes nor where a stored one would.
     assert not [f for d in (tmp_path / "work", out) for f in d.rglob("*") if f.is_file()]

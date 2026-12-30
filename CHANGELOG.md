@@ -554,7 +554,9 @@ cut a release.
 - Coordinators and workers: a cancelled or failed job can no longer write to the
   output of the next job in the same directory. Its tasks run on until their
   workers' next heartbeats, and could still add or replace files there. Each
-  job now has a directory of its own in `_temporary`. Upgrade the coordinator
+  job now has a directory of its own in `_temporary`, which goes when the job
+  ends. If the coordinator logs that it could not remove it, or on S3 for a
+  commit already under way, a late file is still possible. Upgrade the coordinator
   before the workers, or with them: a new worker's tasks that write output fail
   under an older coordinator, which does not make that directory (ADR 0028)
   (#382).

@@ -612,8 +612,11 @@ sequenceDiagram
 Each reduce attempt writes to its own file in its job's directory under
 `_temporary`. When the reducer finishes, `commit` renames the file to its final
 name. A failed attempt removes its temporary file and renames nothing. Attempts
-never create the directory, so one that outlives its job has nothing to rename,
-even if another job now writes to the same output.
+never create the directory, so once `job.cleanup` has removed it, one that
+outlives its job has nothing to rename, even if another job now writes to the
+same output. If the cleanup fails, which the coordinator logs, that does not
+hold; and on S3 a commit already under way can still land
+([ADR 0013](docs/design/0013-commit-on-object-storage.md)).
 
 The coordinator accepts only the first successful `ReportTask` for a task.
 It rejects the second, because `TaskTable.Complete` finds the task already
